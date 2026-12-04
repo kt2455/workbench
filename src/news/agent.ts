@@ -54,6 +54,9 @@ export const FETCH_TOOL: AgentTool = {
 
 /** The most pages one run may open. A safety net, like maxModelCalls. */
 export const MAX_FETCHES = 80;
+/** Pauses before the one retry of a failed fetch, and of a failed model call. */
+const FETCH_RETRY_DELAY_MS = 2_000;
+const MODEL_RETRY_DELAY_MS = 10_000;
 
 export type RunOutcome =
   | "finished"
@@ -100,7 +103,7 @@ export interface RunOptions {
   window: { from: string; to: string };
   fetcher?: Fetcher;
   sources?: readonly Source[];
-  /** How long to wait before retrying a transient fetch failure. */
+  /** Overrides both retry pauses (tests set 0). */
   retryDelayMs?: number;
 }
 
@@ -164,7 +167,8 @@ export async function runAgent(options: RunOptions): Promise<RunReport> {
   const { caller, settings, window } = options;
   const sources = options.sources ?? SOURCES;
   const fetcher = options.fetcher ?? fetch;
-  const retryDelayMs = options.retryDelayMs ?? 2000;
+  const retryDelayMs = options.retryDelayMs ?? FETCH_RETRY_DELAY_MS;
+  const modelRetryDelayMs = options.retryDelayMs ?? MODEL_RETRY_DELAY_MS;
 
   const report: RunReport = {
     outcome: "stopped_other",
@@ -240,13 +244,21 @@ export async function runAgent(options: RunOptions): Promise<RunReport> {
       break;
     }
 
-    const turn = await caller({
+    const request = {
       model: settings.loopModel,
       system: AGENT_PROMPT.text,
       messages,
       tools: [FETCH_TOOL],
       maxOutputTokens: settings.maxOutputTokens,
-    });
+    };
+    let turn = await caller(request);
+    if (!turn.ok) {
+      // An outage or overload may pass: one more try after a pause, as for
+      // fetches. The retry is not counted in modelCalls: a failed call costs
+      // nothing, and only one retry is ever made per turn.
+      await new Promise((resolve) => setTimeout(resolve, modelRetryDelayMs));
+      turn = await caller(request);
+    }
     if (!turn.ok) {
       report.outcome = "provider_unavailable";
       break;

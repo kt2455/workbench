@@ -42,12 +42,10 @@ export const MAX_EXCERPT_CHARS = 300;
  */
 export const MIN_EXCERPT_CHARS = 15;
 /**
- * A ceiling on the model's reply, and so on the cost of one page. Not yet
- * behind a budget: nothing calls extractClaims. The run loop (CCA-12) adds
- * the per-run spend cap from plan step 5.3, with the model and its prices in
- * the settings, before this is ever called for real.
+ * A ceiling on the model's reply, and so on the cost of one page.
+ * src/news/run.ts uses it in its per-page worst case for the spend cap.
  */
-const MAX_OUTPUT_TOKENS = 8000;
+export const MAX_OUTPUT_TOKENS = 8000;
 /** Nobody is waiting on the weekly brief, so a slow reply is allowed more time. */
 const TIMEOUT_MS = 120_000;
 

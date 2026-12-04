@@ -12,8 +12,8 @@
  * Haiku 5.5's prices hold for prompts up to 100K tokens; one page (30,000
  * characters at most) stays well under that.
  *
- * `extractModel` and `extractPrices` are used when the pipeline joins the loop
- * to claim extraction (src/news/claims.ts).
+ * `extractModel` and `extractPrices` are used by src/news/run.ts, which joins
+ * the loop to claim extraction (src/news/claims.ts).
  */
 
 export interface ModelPrices {
@@ -30,8 +30,10 @@ export interface AgentSettings {
   loopPrices: ModelPrices;
   extractModel: string;
   extractPrices: ModelPrices;
-  /** The most one run may spend, in US dollars. The loop stops before a call that could pass it. */
+  /** The most one run may spend, in US dollars, loop and extraction together. */
   runSpendCapUsd: number;
+  /** Kept back from the loop for claim extraction, so the loop cannot use the whole cap. */
+  extractReserveUsd: number;
   /** A safety net, not the stopping rule: the loop stops on stop_reason "end_turn". */
   maxModelCalls: number;
   /** Ceiling on each loop reply. */
@@ -44,6 +46,7 @@ export const NEWS_AGENT_SETTINGS: AgentSettings = {
   extractModel: "claude-haiku-5-5",
   extractPrices: { input: 0.1, output: 0.5, cacheWrite: 0.125, cacheRead: 0.01 },
   runSpendCapUsd: 1.5,
+  extractReserveUsd: 0.3,
   maxModelCalls: 60,
   maxOutputTokens: 8000,
 };

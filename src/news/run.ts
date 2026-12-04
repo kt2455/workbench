@@ -1,0 +1,163 @@
+/**
+ * One full run of the news brief prototype (CCA-12): the research loop, then
+ * claim extraction on every page it read, all under one spend cap.
+ *
+ *   1. runAgent (src/news/agent.ts) decides which allowlisted pages to read.
+ *   2. extractClaims (src/news/claims.ts) turns each page into checked claims.
+ *   3. Each claim is marked as inside the date window, outside it, or undated.
+ *
+ * Nothing here publishes anything. The result is a plain object; the script in
+ * scripts/news-brief.ts writes it to a file for Kyle to read.
+ *
+ * Spend: the loop gets the run's cap minus a reserve for extraction, and
+ * extraction stops before any page that could pass the full cap. A page
+ * skipped for that reason is listed, never silently dropped.
+ */
+
+import type { AgentTurnCaller, ToolCaller } from "../provider";
+import { runAgent, type RunReport } from "./agent";
+import { CLAIMS_PROMPT, extractClaims, isIsoDate, MAX_OUTPUT_TOKENS as EXTRACT_MAX_OUTPUT_TOKENS, type Claim, type RejectReason } from "./claims";
+import { MAX_PAGE_CHARS, type Fetcher } from "./fetch-page";
+import type { AgentSettings } from "./settings";
+import { SOURCES, type Source, type SourceGroup } from "./sources";
+
+/**
+ * Worst case for extracting one page: the prompt, the tool's form and a full
+ * page in, counted at one token per 2 characters (real text averages nearer
+ * 4), and a full reply out.
+ */
+const EXTRACT_WORST_INPUT_TOKENS = Math.ceil((CLAIMS_PROMPT.text.length + MAX_PAGE_CHARS + 4000) / 2);
+const EXTRACT_WORST_OUTPUT_TOKENS = EXTRACT_MAX_OUTPUT_TOKENS;
+
+export type WindowPlace = "in_window" | "outside_window" | "undated";
+
+export interface BriefClaim extends Claim {
+  source_id: string;
+  /** "announced" for changelogs and company blogs, "commentary" for the rest (CCA-22). */
+  label: "announced" | "commentary";
+  window: WindowPlace;
+}
+
+export interface BriefRun {
+  window: { from: string; to: string };
+  agent: Omit<RunReport, "pages" | "spentUsd"> & { spentUsd: number; pagesRead: number };
+  claims: BriefClaim[];
+  /** Claims set aside by the checks in src/news/claims.ts, counted by reason. */
+  rejectedByReason: Partial<Record<RejectReason, number>>;
+  /** Pages whose extraction failed or was skipped. */
+  extractionGaps: Array<{ url: string; sourceId: string; reason: string }>;
+  /** Sources with no page read at all this run: the brief's coverage-gaps line. */
+  sourcesNotRead: string[];
+  extractSpentUsd: number;
+  totalSpentUsd: number;
+}
+
+export interface BriefOptions {
+  turnCaller: AgentTurnCaller;
+  toolCaller: ToolCaller;
+  settings: AgentSettings;
+  window: { from: string; to: string };
+  fetcher?: Fetcher;
+  sources?: readonly Source[];
+  retryDelayMs?: number;
+}
+
+const labelFor = (group: SourceGroup): BriefClaim["label"] => (group === "commentary" ? "commentary" : "announced");
+
+export function placeInWindow(date: string | null, window: { from: string; to: string }): WindowPlace {
+  if (date === null) return "undated";
+  return date >= window.from && date <= window.to ? "in_window" : "outside_window";
+}
+
+export async function runBrief(options: BriefOptions): Promise<BriefRun> {
+  const { settings, window } = options;
+  const sources = options.sources ?? SOURCES;
+  const byId = new Map(sources.map((s) => [s.id, s]));
+
+  const loopCap = Math.max(0, settings.runSpendCapUsd - settings.extractReserveUsd);
+  const report = await runAgent({
+    caller: options.turnCaller,
+    settings: { ...settings, runSpendCapUsd: loopCap },
+    window,
+    fetcher: options.fetcher,
+    sources,
+    retryDelayMs: options.retryDelayMs,
+  });
+
+  const prices = settings.extractPrices;
+  const worstPage = (EXTRACT_WORST_INPUT_TOKENS * prices.input + EXTRACT_WORST_OUTPUT_TOKENS * prices.output) / 1_000_000;
+  let extractSpent = 0;
+  const claims: BriefClaim[] = [];
+  const rejectedByReason: BriefRun["rejectedByReason"] = {};
+  const extractionGaps: BriefRun["extractionGaps"] = [];
+
+  for (const page of report.pages) {
+    if (report.spentUsd + extractSpent + worstPage > settings.runSpendCapUsd) {
+      extractionGaps.push({ url: page.url, sourceId: page.sourceId, reason: "skipped_at_spend_cap" });
+      continue;
+    }
+    const result = await extractClaims({ url: page.url, text: page.text }, { model: settings.extractModel, caller: options.toolCaller });
+    extractSpent += (result.inputTokens * prices.input + result.outputTokens * prices.output) / 1_000_000;
+    if (!result.ok) {
+      extractionGaps.push({ url: page.url, sourceId: page.sourceId, reason: result.reason });
+      continue;
+    }
+    const source = byId.get(page.sourceId);
+    const label = labelFor(source?.group ?? "commentary");
+    for (const claim of result.claims) {
+      claims.push({ ...claim, source_id: page.sourceId, label, window: placeInWindow(claim.published_date, window) });
+    }
+    for (const rejected of result.rejected) rejectedByReason[rejected.reason] = (rejectedByReason[rejected.reason] ?? 0) + 1;
+  }
+
+  const read = new Set(report.pages.map((p) => p.sourceId));
+  const { pages, spentUsd, ...rest } = report;
+  const round = (n: number) => Math.round(n * 1_000_000) / 1_000_000;
+  return {
+    window,
+    agent: { ...rest, spentUsd, pagesRead: pages.length },
+    claims,
+    rejectedByReason,
+    extractionGaps,
+    sourcesNotRead: sources.filter((s) => !read.has(s.id)).map((s) => s.id),
+    extractSpentUsd: round(extractSpent),
+    totalSpentUsd: round(spentUsd + extractSpent),
+  };
+}
+
+/**
+ * Reads the window from two optional settings: both blank means the last seven
+ * days; otherwise both must be real dates, FROM on or before TO.
+ */
+export function parseWindow(from: string, to: string, today: Date): { ok: true; window: { from: string; to: string } } | { ok: false } {
+  if (from === "" && to === "") return { ok: true, window: lastWeek(today) };
+  if (!isIsoDate(from) || !isIsoDate(to) || from > to) return { ok: false };
+  return { ok: true, window: { from, to } };
+}
+
+/** The seven full days before `today` (UTC), as YYYY-MM-DD. */
+export function lastWeek(today: Date): { from: string; to: string } {
+  const day = (offset: number) => new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - offset));
+  return { from: day(7).toISOString().slice(0, 10), to: day(1).toISOString().slice(0, 10) };
+}
+
+/**
+ * A short summary with numbers only: safe to show in a job log. Page text,
+ * claims and the agent's note stay in the results file.
+ */
+export function summarise(run: BriefRun): string {
+  const count = (w: WindowPlace) => run.claims.filter((c) => c.window === w).length;
+  const rejected = Object.entries(run.rejectedByReason)
+    .map(([reason, n]) => `${reason} ${n}`)
+    .join(", ");
+  return [
+    `Window: ${run.window.from} to ${run.window.to}`,
+    `Outcome: ${run.agent.outcome} after ${run.agent.modelCalls} model calls`,
+    `Pages read: ${run.agent.pagesRead}; fetches refused by the allowlist: ${run.agent.blocked.length}; failed after retry: ${run.agent.failures.length}`,
+    `Claims: ${count("in_window")} in the window, ${count("undated")} undated, ${count("outside_window")} outside it`,
+    `Claims set aside: ${rejected || "none"}`,
+    `Sources not read: ${run.sourcesNotRead.join(", ") || "none"}`,
+    `Extraction gaps: ${run.extractionGaps.length}`,
+    `Spent: $${run.totalSpentUsd.toFixed(4)} (loop $${run.agent.spentUsd.toFixed(4)}, extraction $${run.extractSpentUsd.toFixed(4)})`,
+  ].join("\n");
+}
