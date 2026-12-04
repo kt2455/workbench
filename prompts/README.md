@@ -12,6 +12,7 @@ changes, a new card is written and numbered. Nobody scribbles on the old one.
 | `tells-checker/v2.md` | v1 with three noisy kinds of tell switched off. **In use.** Frozen: scored in `testset/score-v2.md`. |
 | `tells-checker/v3.md` | v2 with explicit tests instead of "when unsure, leave it out". Not in use: scored in `testset/score-v3.md`, and its decision rule sent v2 back into use. Frozen. |
 | `news-claims/v1.md` | The news brief agent's claim extractor (Phase 5, CCA-18). Fills in the `record_claims` tool for one source page. Draft: not yet run or scored. |
+| `news-agent/v1.md` | The news brief agent's research loop (Phase 5, CCA-12). Decides which allowlisted pages to open with `fetch_page`. Draft: not yet run. |
 
 The version in use, and the kinds of tell it may report, are set in `src/prompt.ts`.
 The news brief prompts are set where they are used, in `src/news/`.
@@ -172,3 +173,10 @@ commentary post, with made-up companies. What the code checks around it is in
 `src/news/claims.ts`: every excerpt must be on the page word for word, dates must be
 real YYYY-MM-DD dates or null, `other` needs a detail, and the page address is added
 by the code, never asked of the model.
+
+## Status of news-agent v1
+
+Written for CCA-12 and CCA-15. Not yet run against a real model, so still a draft. It
+tells the model what to open; the code decides what it may open. The allowlist hook,
+the date hook, the spend cap and the call cap are in `src/news/agent.ts` and do not
+depend on the model following this prompt.
