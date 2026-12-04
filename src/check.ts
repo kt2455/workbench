@@ -29,7 +29,13 @@ import {
   type BudgetSettings,
 } from "./budget";
 import type { OriginCheck } from "./cors";
-import { passedBotCheck, RATE_LIMIT_WINDOW_SECONDS, readJsonCapped, withinRateLimit } from "./guardrails";
+import {
+  passedBotCheck,
+  RATE_LIMIT_WINDOW_SECONDS,
+  readJsonCapped,
+  readMaxDraftChars,
+  withinRateLimit,
+} from "./guardrails";
 import { json } from "./http";
 import { countFindings, emptyCheckLog, logCheck, type CheckLog, type Guardrail, type ModelStep } from "./log";
 import { locate, merge, modelOutputSchema, parseModelOutput } from "./merge";
@@ -152,12 +158,6 @@ export async function checkDraft(text: string, access: ModelAccess | null): Prom
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** Reads the draft length cap from the settings. Null if it is not a sensible number. */
-function readMaxDraftChars(value: string): number | null {
-  const number = typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value) : Number.NaN;
-  return Number.isSafeInteger(number) && number > 0 && number <= 100_000 ? number : null;
 }
 
 /**

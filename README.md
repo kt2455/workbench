@@ -31,6 +31,7 @@ The full build plan lives in the website repository under `docs/workbench/`.
 |---|---|
 | `POST https://api.kyletebo.com/check` | Checks a draft for passages that sound machine-written. See `docs/tells-checker-design.md` for the exact reply. |
 | `GET https://api.kyletebo.com/stats` | Public totals for the Open Kitchen page. See "The public stats" below. |
+| `POST https://api.kyletebo.com/mcp` | The MCP server: the rhythm rules as a tool any AI assistant can plug in. No model call, no sign-in. See `docs/mcp-connect.md`. Built, not yet deployed. |
 | `GET https://api.kyletebo.com/hello` | Returns a fixed reply. A health check: proof the Worker is up. |
 | Any other address | Returns `{"error": "not_found"}` |
 | An address with the wrong kind of request | Returns `{"error": "method_not_allowed"}` |
@@ -93,11 +94,13 @@ Rate limits, a daily budget and a bot check (all in Phase 1) cover that.
 | `src/budget.ts` | The daily budget counter | The bar tab |
 | `src/log.ts` | The one log line per request: time, tokens, cost, speed, guardrail | The till receipt |
 | `src/stats.ts` | The running totals behind `/stats` | The scoreboard |
+| `src/mcp.ts` | The `/mcp` endpoint: the MCP server, one free tool and one reference resource | A USB port for other people's AI assistants |
 | `.github/workflows/checks.yml` | Runs the tests automatically on every pull request | The inspector who signs off before opening |
 | `.github/workflows/deploy.yml` | Publishes the Worker to Cloudflare when started by hand | The loading dock |
 | `test/` | Automated checks that the code does what it should | A pre-flight checklist |
 | `testset/` | 38 writing samples and Kyle's hand-marked answer key | The marked exam paper |
 | `docs/security-review-1.14.md` | The security and abuse review before the model was switched on, and what was done about each finding | The inspection report |
+| `docs/mcp-server-design.md`, `docs/mcp-connect.md` | What the MCP server offers and why, and how to connect it to Claude Code | The plug's spec sheet and the instructions in the box |
 | `docs/tells-checker-design.md` | How the first tool works and the exact shape of its replies | The blueprint |
 | `prompts/` | The instructions given to the model, one numbered file per version | Recipe cards |
 | `wrangler.jsonc` | Settings: the Worker's name, address and non-secret options | The venue's licence on the wall |
@@ -190,6 +193,12 @@ at the counter. A line holds:
 
 A page on another website that is turned away gets a shorter line: `event`
 `refused`, `guardrail` `origin`. The address it asked for is not recorded.
+
+Each run of the MCP tool (`/mcp`) writes an `mcp_tool` line: `result` (`ok` or the
+error code), `characters` (rounded up to the next 100), `findings` (counts by kind)
+and `durationMs`. No model is called, so there are no token or cost fields. A visitor
+over the `/mcp` door limit gets a `refused` line with `endpoint` `mcp`. The MCP
+library's own error reports are discarded, because they can describe the request.
 
 Every field is a number, a word from a fixed list, or one of two names from the
 settings (the model and the prompt version). The code that writes the line checks

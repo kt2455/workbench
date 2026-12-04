@@ -18,7 +18,8 @@ interface Sentence extends Span {
   words: number;
 }
 
-const EXPLANATIONS: Record<RuleType, { why: string; fix: string }> = {
+/** Why each rule's finding matters and how to fix it. The MCP catalog (src/mcp.ts) reads these too. */
+export const EXPLANATIONS: Record<RuleType, { why: string; fix: string }> = {
   staccato: {
     why: "A run of very short sentences reads as a drumbeat written for effect.",
     fix: "Join them into one or two full sentences that say what you mean.",
