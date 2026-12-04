@@ -71,15 +71,17 @@ const MAX_BYTES_PER_CHAR = 6;
 /**
  * The tool's description. The visitor's assistant reads this to decide when
  * to use the tool, so it is a prompt written for a model we do not control.
- * Agreed in docs/mcp-server-design.md (step 4.3).
+ * Agreed in docs/mcp-server-design.md (step 4.3). The limit comes from the
+ * MAX_DRAFT_CHARS setting, so the description cannot go stale.
  */
-export const TOOL_DESCRIPTION = [
+export const toolDescription = (maxDraftChars: number) => [
   "Scans English prose for three fixed rhythm patterns that often make writing read as AI-generated: " +
     "staccato (three or more sentences of five words or fewer in a row, within one paragraph), " +
     "contrast_turn (\"It isn't X. It's Y.\") and signpost (phrases such as \"It turns out\" or \"The key is\" " +
     "that announce a point instead of making it). Pattern matching only: no AI model reads the text, " +
     "so results are instant and identical every time.",
-  "Input: `text`, the draft as plain text, up to 8,000 characters. Line breaks separate paragraphs.",
+  `Input: \`text\`, the draft as plain text, up to ${maxDraftChars.toLocaleString("en-US")} characters. ` +
+    "Line breaks separate paragraphs.",
   "Returns: a JSON list of findings, each with `type`, `quote` (the exact passage), `start` and `end` " +
     "(character positions), `why` and `fix`. An empty list means none of these three patterns was found. " +
     "It does not mean the text reads as human-written, because other kinds of tell are not checked.",
@@ -153,7 +155,7 @@ const passThrough: jsonSchemaValidator = {
   getValidator: () => (input: unknown) => ({ valid: true, data: input as never, errorMessage: undefined }),
 };
 
-/** Fixed text added to every tool answer, so assistants that do not browse resources still learn of the catalog. */
+/** Fixed text added to every successful tool answer, so assistants that do not browse resources still learn of the catalog. */
 export const CATALOG_POINTER =
   "For kinds of tell these rules do not check, read the tells://catalog resource and judge the text yourself.";
 
@@ -357,7 +359,7 @@ function buildServer(request: Request, env: Env, maxDraftChars: number): McpServ
     TOOL_NAME,
     {
       title: "Find rhythm tells",
-      description: TOOL_DESCRIPTION,
+      description: toolDescription(maxDraftChars),
       inputSchema: fromJsonSchema(INPUT_SCHEMA(maxDraftChars), passThrough),
       outputSchema: fromJsonSchema(OUTPUT_SCHEMA),
       // Hints for the client: the tool only reads what it is given, changes

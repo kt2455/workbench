@@ -7,7 +7,7 @@ import {
   catalogText,
   RULE_EXAMPLES,
   runTool,
-  TOOL_DESCRIPTION,
+  toolDescription,
   TOOL_NAME,
 } from "../src/mcp";
 import { EXPLANATIONS, runRules } from "../src/rules";
@@ -107,11 +107,12 @@ describe("POST /mcp: what the server offers", () => {
     expect(result.tools).toHaveLength(1);
     const [tool] = result.tools;
     expect(tool.name).toBe(TOOL_NAME);
-    expect(tool.description).toBe(TOOL_DESCRIPTION);
+    expect(tool.description).toBe(toolDescription(Number(env.MAX_DRAFT_CHARS)));
+    expect(tool.description).toContain("up to 8,000 characters");
     expect(tool.inputSchema.required).toEqual(["text"]);
     expect(tool.inputSchema.properties.text.maxLength).toBe(Number(env.MAX_DRAFT_CHARS));
     expect(tool.inputSchema.additionalProperties).toBe(false);
-    expect(tool.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false, openWorldHint: false });
+    expect(tool.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
     expect(tool.outputSchema.required).toEqual(["patternsChecked", "findings"]);
   });
 
@@ -121,7 +122,7 @@ describe("POST /mcp: what the server offers", () => {
   });
 
   it("describes the tool and the catalog so each names the other", () => {
-    expect(TOOL_DESCRIPTION).toContain(CATALOG_URI);
+    expect(toolDescription(8000)).toContain(CATALOG_URI);
     expect(catalogText()).toContain(TOOL_NAME);
   });
 });
@@ -302,6 +303,20 @@ describe("POST /mcp: the door", () => {
     const { mcpEndpoint } = await import("../src/mcp");
     const response = await mcpEndpoint(modern("tools/list"), { ...env, MCP_LIMITER: limiter("broken") } as Env, { kind: "none" });
     expect(response.status).toBe(429);
+  });
+
+  it("fails closed when the draft length setting is broken: the safety net answers, the tool never runs", async () => {
+    const lines: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((line: string) => void lines.push(line));
+    vi.spyOn(console, "error").mockImplementation((line: string) => void lines.push(line));
+    const { withErrorHandling } = await import("../src/http");
+    const { mcpEndpoint } = await import("../src/mcp");
+    const broken = { ...env, MAX_DRAFT_CHARS: "lots" } as Env;
+    const handler = withErrorHandling((request, workerEnv) => mcpEndpoint(request, workerEnv, { kind: "none" }));
+    const response = await handler(callTool({ text: RULE_EXAMPLES.staccato }), broken);
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "internal_error" });
+    expect(lines.map((line) => JSON.parse(line).event)).toEqual(["unhandled_error"]);
   });
 
   it("refuses a request far larger than any draft, before it reaches the tool", async () => {

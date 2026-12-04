@@ -19,8 +19,8 @@ happens on the visitor's side, so no model spend happens on ours.
 
 Why a resource and not a second tool for the catalog: it keeps the tool count at one
 (exam 2.3), and the catalog takes no input, which is what a resource is for (exam
-2.4). Some clients do not let the assistant read resources on its own, so every reply
-from `find_rhythm_tells` ends with a one-line pointer to `tells://catalog`. That line
+2.4). Some clients do not let the assistant read resources on its own, so every successful
+reply from `find_rhythm_tells` ends with a one-line pointer to `tells://catalog`. That line
 is fixed text written by us, never built from the visitor's draft.
 
 Why not an existing community MCP server: none offers these rules. This is our own
@@ -57,6 +57,9 @@ Open questions for 4.4, and how step 4.4 answered them:
 - Rate limits: two new limiters, as the `/check` limit is shared with the website.
   The door (`MCP_LIMITER`, 60 requests a minute) and the tool (`MCP_TOOL_LIMITER`,
   10 runs a minute). Tool runs are not added to the public `/stats` totals yet.
+- Browser-based MCP clients are not supported: the guest list's preflight accepts
+  only the `content-type` header, not the MCP headers. Claude Code, Claude Desktop
+  and claude.ai connectors are not browsers, so they are unaffected.
 
 ## Descriptions (4.3)
 

@@ -95,7 +95,7 @@ found. A failure has `isError` true and says what kind of failure it is:
 
 | Situation | `error` | `errorCategory` | `isRetryable` |
 |---|---|---|---|
-| Draft over 8,000 characters | `text_too_long` | `validation` | false: shorten it |
+| Draft over the limit (8,000 characters, `MAX_DRAFT_CHARS`) | `text_too_long` | `validation` | false: shorten it |
 | Empty, missing or non-text `text`, or extra fields | `invalid_input` | `validation` | false |
 | More than 10 checks a minute | `rate_limited` | `transient` | true, after `retryAfterSeconds` |
 | The checker's own safety checks cannot run | `service_unavailable` | `transient` | true |
