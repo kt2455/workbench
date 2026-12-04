@@ -77,3 +77,90 @@ export async function callModel(apiKey: string, request: ModelRequest): Promise<
     return { ok: false, reason: "unavailable" };
   }
 }
+
+/**
+ * A request that must come back as one call to one named tool.
+ *
+ * The tool is never run. Its input schema is a form, and forcing the model to
+ * "call" it is how we get the form filled in: the reply is the tool's input,
+ * already shaped by the schema. Analogy: instead of asking someone to write a
+ * letter and then picking facts out of it, you hand them a form with boxes.
+ */
+export interface ToolRequest {
+  /** The model's name, read from the settings by the caller. */
+  model: string;
+  /** The standing instructions. */
+  system: string;
+  /** The material to work on. */
+  user: string;
+  /** A hard ceiling on the size of the reply, which is also a ceiling on cost. */
+  maxOutputTokens: number;
+  tool: {
+    name: string;
+    description: string;
+    /** A JSON schema. Every object in it needs `additionalProperties: false`. */
+    inputSchema: Record<string, unknown>;
+  };
+}
+
+export type ToolResult =
+  /** `input` is the tool's input exactly as the model wrote it. The caller still checks it. */
+  | { ok: true; input: unknown; inputTokens: number; outputTokens: number }
+  /** `refused` and `truncated` as for ModelResult. `no_tool_call`: the reply did not use the tool. */
+  | { ok: false; reason: "refused" | "truncated" | "no_tool_call"; inputTokens: number; outputTokens: number }
+  | { ok: false; reason: "unavailable" };
+
+export type ToolCaller = (request: ToolRequest) => Promise<ToolResult>;
+
+/** Nobody is waiting on the news brief, so a slow reply is allowed more time. */
+const TOOL_TIMEOUT_MS = 120_000;
+
+/**
+ * Asks the model to fill in one tool's input, and nothing else.
+ *
+ * Two settings do the work:
+ * - `tool_choice: { type: "tool", name }` forces the reply to be a call to that
+ *   tool, so the model cannot answer in prose instead.
+ * - `strict: true` makes the provider check the call against the schema, so
+ *   required fields are present and enum fields hold a listed value.
+ *
+ * Not every model accepts a forced tool call. The caller picks a model that
+ * does; if it does not, the provider refuses the request and this returns
+ * `unavailable`, so nothing is invented.
+ */
+export async function callTool(apiKey: string, request: ToolRequest): Promise<ToolResult> {
+  try {
+    const client = new Anthropic({ apiKey, timeout: TOOL_TIMEOUT_MS, maxRetries: 0, logLevel: "off" });
+
+    const response = await client.messages.create({
+      model: request.model,
+      max_tokens: request.maxOutputTokens,
+      system: request.system,
+      messages: [{ role: "user", content: request.user }],
+      tools: [
+        {
+          name: request.tool.name,
+          description: request.tool.description,
+          input_schema: request.tool.inputSchema as Anthropic.Tool.InputSchema,
+          strict: true,
+        },
+      ],
+      tool_choice: { type: "tool", name: request.tool.name, disable_parallel_tool_use: true },
+    });
+
+    const inputTokens = response.usage.input_tokens;
+    const outputTokens = response.usage.output_tokens;
+    if (response.stop_reason === "refusal") return { ok: false, reason: "refused", inputTokens, outputTokens };
+    if (response.stop_reason === "max_tokens") return { ok: false, reason: "truncated", inputTokens, outputTokens };
+
+    for (const block of response.content) {
+      if (block.type === "tool_use" && block.name === request.tool.name) {
+        return { ok: true, input: block.input, inputTokens, outputTokens };
+      }
+    }
+    return { ok: false, reason: "no_tool_call", inputTokens, outputTokens };
+  } catch {
+    // The error is discarded on purpose. See the privacy rules in CLAUDE.md.
+    return { ok: false, reason: "unavailable" };
+  }
+}
