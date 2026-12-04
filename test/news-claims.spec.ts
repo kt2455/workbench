@@ -5,7 +5,9 @@ import {
   CLAIMS_PROMPT,
   extractClaims,
   isIsoDate,
+  MAX_CLAIM_CHARS,
   MAX_CLAIMS_PER_PAGE,
+  MAX_EXCERPT_CHARS,
   RECORD_CLAIMS_TOOL,
   sourceMessage,
   type SourcePage,
@@ -52,7 +54,7 @@ describe("the record_claims form", () => {
   const item = RECORD_CLAIMS_TOOL.inputSchema.properties.claims.items;
 
   it("requires the source excerpt on every claim", () => {
-    expect(item.required).toEqual(expect.arrayContaining(["claim", "excerpt", "published_date", "category"]));
+    expect(item.required).toEqual(["claim", "excerpt", "published_date", "category", "other_detail"]);
   });
 
   it("lets the date be null, so a missing date is not invented", () => {
@@ -85,6 +87,7 @@ describe("extractClaims", () => {
     expect(requests[0].system).toBe(CLAIMS_PROMPT.text);
     expect(requests[0].user).toBe(sourceMessage(PAGE));
     expect(requests[0].user).toContain("2 GB");
+    expect(requests[0].timeoutMs).toBeGreaterThan(25_000);
   });
 
   it("returns checked claims, stamped with the page address", async () => {
@@ -196,6 +199,10 @@ describe("checkClaims", () => {
     ]);
   });
 
+  it("rejects an excerpt too short to tie the claim to the page", () => {
+    expect(one({ excerpt: "Brindle API" }).rejected).toMatchObject([{ reason: "excerpt_too_short" }]);
+  });
+
   it("stops at the per-page limit", () => {
     const result = checkClaims(Array(MAX_CLAIMS_PER_PAGE + 2).fill(upload), PAGE);
     expect(result.claims).toHaveLength(MAX_CLAIMS_PER_PAGE);
@@ -232,8 +239,16 @@ describe("the prompt", () => {
     expect(CLAIMS_PROMPT.text).not.toMatch(/claude|haiku|sonnet|opus|fable|gpt|gemini/i);
   });
 
-  it("lists exactly the categories the code accepts", () => {
-    for (const category of CLAIM_CATEGORIES) expect(CLAIMS_PROMPT.text).toContain(`\`${category}\``);
+  it("describes every category the code accepts, and no others", () => {
+    for (const category of CLAIM_CATEGORIES) expect(CLAIMS_PROMPT.text).toContain(`- \`${category}\`:`);
+    const listed = [...CLAIMS_PROMPT.text.matchAll(/^  - `([a-z_]+)`:/gm)].map((match) => match[1]);
+    expect(listed).toEqual([...CLAIM_CATEGORIES]);
+  });
+
+  it("states the limits the code enforces", () => {
+    expect(CLAIMS_PROMPT.text).toContain(`at most ${MAX_CLAIMS_PER_PAGE} claims`);
+    expect(CLAIMS_PROMPT.text).toContain(`at most ${MAX_CLAIM_CHARS} characters`);
+    expect(CLAIMS_PROMPT.text).toContain(`at most ${MAX_EXCERPT_CHARS} characters`);
   });
 });
 

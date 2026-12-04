@@ -95,6 +95,8 @@ export interface ToolRequest {
   user: string;
   /** A hard ceiling on the size of the reply, which is also a ceiling on cost. */
   maxOutputTokens: number;
+  /** How long to wait for the reply. Defaults to the same limit as callModel. */
+  timeoutMs?: number;
   tool: {
     name: string;
     description: string;
@@ -112,9 +114,6 @@ export type ToolResult =
 
 export type ToolCaller = (request: ToolRequest) => Promise<ToolResult>;
 
-/** Nobody is waiting on the news brief, so a slow reply is allowed more time. */
-const TOOL_TIMEOUT_MS = 120_000;
-
 /**
  * Asks the model to fill in one tool's input, and nothing else.
  *
@@ -130,7 +129,7 @@ const TOOL_TIMEOUT_MS = 120_000;
  */
 export async function callTool(apiKey: string, request: ToolRequest): Promise<ToolResult> {
   try {
-    const client = new Anthropic({ apiKey, timeout: TOOL_TIMEOUT_MS, maxRetries: 0, logLevel: "off" });
+    const client = new Anthropic({ apiKey, timeout: request.timeoutMs ?? TIMEOUT_MS, maxRetries: 0, logLevel: "off" });
 
     const response = await client.messages.create({
       model: request.model,

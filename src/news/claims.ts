@@ -36,8 +36,20 @@ export type ClaimCategory = (typeof CLAIM_CATEGORIES)[number];
 export const MAX_CLAIMS_PER_PAGE = 40;
 export const MAX_CLAIM_CHARS = 300;
 export const MAX_EXCERPT_CHARS = 300;
-/** A ceiling on the model's reply, and so on the cost of one page. */
+/**
+ * The shortest excerpt accepted. Without it, an excerpt of one common word
+ * such as "the" would pass the word-for-word check on almost any page.
+ */
+export const MIN_EXCERPT_CHARS = 15;
+/**
+ * A ceiling on the model's reply, and so on the cost of one page. Not yet
+ * behind a budget: nothing calls extractClaims. The run loop (CCA-12) adds
+ * the per-run spend cap from plan step 5.3, with the model and its prices in
+ * the settings, before this is ever called for real.
+ */
 const MAX_OUTPUT_TOKENS = 8000;
+/** Nobody is waiting on the weekly brief, so a slow reply is allowed more time. */
+const TIMEOUT_MS = 120_000;
 
 /** The form the model fills in. Every object closes with `additionalProperties: false`, as strict tool use requires. */
 export const RECORD_CLAIMS_TOOL = {
@@ -103,6 +115,7 @@ export type RejectReason =
   | "missing_other_detail"
   | "claim_too_long"
   | "excerpt_too_long"
+  | "excerpt_too_short"
   | "excerpt_not_in_source"
   | "over_limit";
 
@@ -148,6 +161,7 @@ export async function extractClaims(
     system: CLAIMS_PROMPT.text,
     user: sourceMessage(page),
     maxOutputTokens: MAX_OUTPUT_TOKENS,
+    timeoutMs: TIMEOUT_MS,
     tool: {
       name: RECORD_CLAIMS_TOOL.name,
       description: RECORD_CLAIMS_TOOL.description,
@@ -192,7 +206,8 @@ export function checkClaims(
       return reject("missing_field");
     }
 
-    // Strict tool use keeps enum values to the list, but not their capitalisation.
+    // The structured outputs docs say enum values are not guaranteed to keep
+    // their capitalisation, so compare in lower case.
     const cat = typeof category === "string" ? category.trim().toLowerCase() : "";
     if (!isCategory(cat)) return reject("bad_category");
 
@@ -201,6 +216,7 @@ export function checkClaims(
 
     if (claim.trim().length > MAX_CLAIM_CHARS) return reject("claim_too_long");
     if (excerpt.trim().length > MAX_EXCERPT_CHARS) return reject("excerpt_too_long");
+    if (squash(excerpt).length < MIN_EXCERPT_CHARS) return reject("excerpt_too_short");
 
     // Word for word, allowing only for differences in spacing and line breaks.
     if (!pageText.includes(squash(excerpt))) return reject("excerpt_not_in_source");
