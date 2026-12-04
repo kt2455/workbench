@@ -83,13 +83,29 @@ export function rateLimitKey(address: string | null): string {
  * must not become an open door.
  */
 export async function withinRateLimit(request: Request, limiter: RateLimit): Promise<boolean> {
+  return (await rateLimitStatus(request, limiter)) === "within";
+}
+
+/**
+ * The same check as `withinRateLimit`, but it tells apart "this visitor is
+ * over the limit" from "the limiter itself failed". The MCP tool reports the
+ * two differently: one means wait a minute, the other means the service is
+ * having trouble. Both still refuse the request.
+ */
+export async function rateLimitStatus(request: Request, limiter: RateLimit): Promise<"within" | "over" | "broken"> {
   const visitor = rateLimitKey(request.headers.get("cf-connecting-ip"));
   try {
     const { success } = await limiter.limit({ key: visitor });
-    return success;
+    return success === true ? "within" : "over";
   } catch {
-    return false;
+    return "broken";
   }
+}
+
+/** Reads the draft length cap from the settings. Null if it is not a sensible number. */
+export function readMaxDraftChars(value: string): number | null {
+  const number = typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value) : Number.NaN;
+  return Number.isSafeInteger(number) && number > 0 && number <= 100_000 ? number : null;
 }
 
 const SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";

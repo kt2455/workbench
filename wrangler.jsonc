@@ -60,7 +60,13 @@
     // Reading the public stats: 20 times a minute for each visitor.
     { "name": "STATS_LIMITER", "namespace_id": "1002", "simple": { "limit": 20, "period": 60 } },
     // "Not a tell" counts: 20 a minute for each visitor.
-    { "name": "FEEDBACK_LIMITER", "namespace_id": "1003", "simple": { "limit": 20, "period": 60 } }
+    { "name": "FEEDBACK_LIMITER", "namespace_id": "1003", "simple": { "limit": 20, "period": 60 } },
+    // The MCP server (src/mcp.ts) has two. The door: any request to /mcp,
+    // 60 a minute for each visitor, since an assistant asks for the tool list
+    // and the catalog as well as running the tool.
+    { "name": "MCP_LIMITER", "namespace_id": "1004", "simple": { "limit": 60, "period": 60 } },
+    // The tool itself: 10 runs of find_rhythm_tells a minute for each visitor.
+    { "name": "MCP_TOOL_LIMITER", "namespace_id": "1005", "simple": { "limit": 10, "period": 60 } }
   ],
 
   // The daily budget counter: a small piece of the Worker with its own

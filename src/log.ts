@@ -202,7 +202,7 @@ export function logCheck(entry: CheckLog): void {
 }
 
 /** Endpoints that log their refusals as "refused" lines. */
-export const REFUSING_ENDPOINTS = ["stats"] as const;
+export const REFUSING_ENDPOINTS = ["stats", "mcp"] as const;
 
 /**
  * Writes a line for a request turned away without a "check" line of its own:
@@ -248,6 +248,37 @@ export function logFeedback(entry: FeedbackLog): void {
       result: oneOf(FEEDBACK_RESULTS, entry.result),
       status: count(entry.status),
       type: oneOf(TELL_TYPES, entry.type),
+      durationMs: count(entry.durationMs),
+    });
+  } catch {
+    // As above.
+  }
+}
+
+/** How one call to the MCP tool `find_rhythm_tells` ended. Matches the `error` codes in src/mcp.ts. */
+export const MCP_TOOL_RESULTS = ["ok", "invalid_input", "text_too_long", "rate_limited", "service_unavailable"] as const;
+export type McpToolResult = (typeof MCP_TOOL_RESULTS)[number];
+
+/** One line per call to the MCP tool. No model is ever called, so there are no token or cost fields. */
+export interface McpToolLog {
+  result: McpToolResult;
+  /** The draft's length in characters, logged rounded up to the next 100. Null if there was no usable draft. */
+  characters: number | null;
+  /** How many findings were sent back, by kind. Null when the call was refused. */
+  findings: FindingCounts | null;
+  durationMs: number;
+}
+
+/** Writes the one log line for an MCP tool call. Only fixed words and numbers. Never throws. */
+export function logMcpTool(entry: McpToolLog): void {
+  try {
+    write({
+      event: "mcp_tool",
+      at: new Date().toISOString(),
+      tool: "find_rhythm_tells",
+      result: oneOf(MCP_TOOL_RESULTS, entry.result),
+      characters: roughLength(entry.characters),
+      findings: cleanCounts(entry.findings),
       durationMs: count(entry.durationMs),
     });
   } catch {

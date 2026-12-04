@@ -41,9 +41,22 @@ Open to anyone, no sign-in, because the tool cannot spend money.
 - Model-backed tools stay out until step 4.11, behind a sign-in, and only if Kyle
   decides he wants them.
 
-Open questions for 4.4: the path (for example `api.kyletebo.com/mcp`), how the
-`ALLOWED_ORIGIN` check treats MCP clients that send no `Origin`, and the current
-Cloudflare and MCP documentation for remote servers.
+Open questions for 4.4, and how step 4.4 answered them:
+
+- The path: `POST api.kyletebo.com/mcp`, one more row in the Worker's route table.
+- `Origin`: the guest list is unchanged. MCP clients such as Claude Code send no
+  `Origin`, which is allowed, as for scripts today. A page on another website is
+  still refused. The MCP specification asks servers to check `Origin` to stop DNS
+  rebinding attacks, and this does.
+- Documentation, checked 2026-12-04: the current MCP version is 2026-07-28, which
+  dropped the opening handshake and sessions, so each request stands alone. That
+  suits a Worker. The server uses the official library,
+  `@modelcontextprotocol/server` (v2), which serves 2026-07-28 clients and also
+  answers older 2025 clients statelessly. Cloudflare's guidance for this version
+  is the same: a stateless handler, no Durable Object.
+- Rate limits: two new limiters, as the `/check` limit is shared with the website.
+  The door (`MCP_LIMITER`, 60 requests a minute) and the tool (`MCP_TOOL_LIMITER`,
+  10 runs a minute). Tool runs are not added to the public `/stats` totals yet.
 
 ## Descriptions (4.3)
 
