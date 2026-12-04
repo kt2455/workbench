@@ -16,14 +16,18 @@
 
 import type { AgentTurnCaller, ToolCaller } from "../provider";
 import { runAgent, type RunReport } from "./agent";
-import { extractClaims, type Claim, type RejectReason } from "./claims";
-import type { Fetcher } from "./fetch-page";
+import { CLAIMS_PROMPT, extractClaims, isIsoDate, MAX_OUTPUT_TOKENS as EXTRACT_MAX_OUTPUT_TOKENS, type Claim, type RejectReason } from "./claims";
+import { MAX_PAGE_CHARS, type Fetcher } from "./fetch-page";
 import type { AgentSettings } from "./settings";
 import { SOURCES, type Source, type SourceGroup } from "./sources";
 
-/** Rough worst case for extracting one page: a full page in, a full reply out. */
-const EXTRACT_WORST_INPUT_TOKENS = 14_000;
-const EXTRACT_WORST_OUTPUT_TOKENS = 8_000;
+/**
+ * Worst case for extracting one page: the prompt, the tool's form and a full
+ * page in, counted at one token per 2 characters (real text averages nearer
+ * 4), and a full reply out.
+ */
+const EXTRACT_WORST_INPUT_TOKENS = Math.ceil((CLAIMS_PROMPT.text.length + MAX_PAGE_CHARS + 4000) / 2);
+const EXTRACT_WORST_OUTPUT_TOKENS = EXTRACT_MAX_OUTPUT_TOKENS;
 
 export type WindowPlace = "in_window" | "outside_window" | "undated";
 
@@ -119,6 +123,16 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
     extractSpentUsd: round(extractSpent),
     totalSpentUsd: round(spentUsd + extractSpent),
   };
+}
+
+/**
+ * Reads the window from two optional settings: both blank means the last seven
+ * days; otherwise both must be real dates, FROM on or before TO.
+ */
+export function parseWindow(from: string, to: string, today: Date): { ok: true; window: { from: string; to: string } } | { ok: false } {
+  if (from === "" && to === "") return { ok: true, window: lastWeek(today) };
+  if (!isIsoDate(from) || !isIsoDate(to) || from > to) return { ok: false };
+  return { ok: true, window: { from, to } };
 }
 
 /** The seven full days before `today` (UTC), as YYYY-MM-DD. */

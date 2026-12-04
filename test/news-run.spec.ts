@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Fetcher } from "../src/news/fetch-page";
-import { lastWeek, placeInWindow, runBrief, summarise } from "../src/news/run";
+import { lastWeek, parseWindow, placeInWindow, runBrief, summarise } from "../src/news/run";
 import type { AgentSettings } from "../src/news/settings";
 import type { Source } from "../src/news/sources";
 import type { AgentTurnRequest, AgentTurnResult, ToolRequest, ToolResult } from "../src/provider";
@@ -180,6 +180,16 @@ describe("dates", () => {
   it("covers the seven full days before today", () => {
     expect(lastWeek(new Date("2026-12-04T15:00:00Z"))).toEqual({ from: "2026-11-27", to: "2026-12-03" });
     expect(lastWeek(new Date("2026-03-02T00:30:00Z"))).toEqual({ from: "2026-02-23", to: "2026-03-01" });
+  });
+
+  it("reads the window settings: both blank, or two real dates in order", () => {
+    const today = new Date("2026-12-04T15:00:00Z");
+    expect(parseWindow("", "", today)).toEqual({ ok: true, window: { from: "2026-11-27", to: "2026-12-03" } });
+    expect(parseWindow("2026-11-01", "2026-11-07", today)).toEqual({ ok: true, window: { from: "2026-11-01", to: "2026-11-07" } });
+    expect(parseWindow("2026-11-07", "2026-11-07", today)).toMatchObject({ ok: true });
+    for (const [from, to] of [["2026-11-07", "2026-11-01"], ["2026-11-01", ""], ["", "2026-11-01"], ["Nov 1", "2026-11-07"], ["2026-02-30", "2026-03-01"]]) {
+      expect(parseWindow(from, to, today), `${from} to ${to}`).toEqual({ ok: false });
+    }
   });
 
   it("places a claim inside, outside or undated", () => {

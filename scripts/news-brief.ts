@@ -16,8 +16,7 @@
 
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { isIsoDate } from "../src/news/claims";
-import { lastWeek, runBrief, summarise } from "../src/news/run";
+import { parseWindow, runBrief, summarise, type BriefRun } from "../src/news/run";
 import { NEWS_AGENT_SETTINGS } from "../src/news/settings";
 import { callAgentTurn, callTool } from "../src/provider";
 
@@ -27,23 +26,25 @@ if (key === "") {
   process.exit(1);
 }
 
-const from = process.env.WINDOW_FROM ?? "";
-const to = process.env.WINDOW_TO ?? "";
-let window = lastWeek(new Date());
-if (from !== "" || to !== "") {
-  if (!isIsoDate(from) || !isIsoDate(to) || from > to) {
-    console.error("WINDOW_FROM and WINDOW_TO must both be YYYY-MM-DD dates, with FROM on or before TO.");
-    process.exit(1);
-  }
-  window = { from, to };
+const parsed = parseWindow(process.env.WINDOW_FROM ?? "", process.env.WINDOW_TO ?? "", new Date());
+if (!parsed.ok) {
+  console.error("WINDOW_FROM and WINDOW_TO must both be blank, or both YYYY-MM-DD dates with FROM on or before TO.");
+  process.exit(1);
 }
 
-const run = await runBrief({
-  turnCaller: (request) => callAgentTurn(key, request),
-  toolCaller: (request) => callTool(key, request),
-  settings: NEWS_AGENT_SETTINGS,
-  window,
-});
+let run: BriefRun;
+try {
+  run = await runBrief({
+    turnCaller: (request) => callAgentTurn(key, request),
+    toolCaller: (request) => callTool(key, request),
+    settings: NEWS_AGENT_SETTINGS,
+    window: parsed.window,
+  });
+} catch {
+  // One fixed line, so the log stays numbers only. The error is not printed.
+  console.error("The run stopped with an unexpected error. Nothing was saved.");
+  process.exit(1);
+}
 
 const outDir = process.env.OUT_DIR ?? "brief-output";
 mkdirSync(outDir, { recursive: true });
