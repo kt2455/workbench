@@ -11,8 +11,14 @@ changes, a new card is written and numbered. Nobody scribbles on the old one.
 | `tells-checker/v1.md` | The Tells Checker's first instructions (Layer 2 in `docs/tells-checker-design.md`). Frozen: scored in the baseline. |
 | `tells-checker/v2.md` | v1 with three noisy kinds of tell switched off. **In use.** Frozen: scored in `testset/score-v2.md`. |
 | `tells-checker/v3.md` | v2 with explicit tests instead of "when unsure, leave it out". Not in use: scored in `testset/score-v3.md`, and its decision rule sent v2 back into use. Frozen. |
+| `news-claims/v1.md` | The news brief agent's claim extractor (Phase 5, CCA-18). Fills in the `record_claims` tool for one source page. Draft: not yet run or scored. |
 
 The version in use, and the kinds of tell it may report, are set in `src/prompt.ts`.
+The news brief prompts are set where they are used, in `src/news/`.
+
+Rule 5 for the news brief: the source page goes in the user message between
+`<source>` and `</source>`, built in `src/news/claims.ts`. Page text is public news,
+not visitor text, but it is just as untrusted: it may contain instructions.
 
 ## Rules
 
@@ -157,3 +163,12 @@ were newly flagged. **The rule says go back to v2, and v2 is back in use.** Froz
 `staccato` was the one kind with no false flags in v3, so it is the candidate for a v4
 on its own. Its gain was small (two new catches) and may depend on v3's other changes;
 scoring a v4 would show that.
+
+## Status of news-claims v1
+
+Written for CCA-18 (plan steps 5.3 and 5.4). Not yet run against a real model, so
+still a draft. Its examples are invented: a changelog list, a company blog post and a
+commentary post, with made-up companies. What the code checks around it is in
+`src/news/claims.ts`: every excerpt must be on the page word for word, dates must be
+real YYYY-MM-DD dates or null, `other` needs a detail, and the page address is added
+by the code, never asked of the model.
