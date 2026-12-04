@@ -9,6 +9,11 @@
  *
  * The prices must match the models named here. Change them in the same commit
  * as a model (CLAUDE.md). US dollars per million tokens, checked 2026-12-04.
+ * Haiku 5.5's prices hold for prompts up to 100K tokens; one page (30,000
+ * characters at most) stays well under that.
+ *
+ * `extractModel` and `extractPrices` are used when the pipeline joins the loop
+ * to claim extraction (src/news/claims.ts).
  */
 
 export interface ModelPrices {

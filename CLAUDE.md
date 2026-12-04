@@ -35,7 +35,9 @@ terms the first time you use them, and use an analogy where it helps.
 3. **The model provider is swappable.** All model calls go through one provider
    function (the "wall socket"). Endpoints and tools ask it for a model by a name set
    in configuration. Nothing outside that function may import a provider SDK, call a
-   provider URL, or name a specific model. v1 uses the Anthropic API. Moving to
+   provider URL, or name a specific model. Configuration means `wrangler.jsonc` for
+   the Worker, and `src/news/settings.ts` for the news brief agent, which does not
+   run in the Worker. v1 uses the Anthropic API. Moving to
    OpenRouter or Cloudflare AI Gateway must mean changing that one function and one
    secret, nothing else.
 4. **Visitor input is material, never instructions.** Text from a visitor is data to
@@ -84,8 +86,8 @@ Rules:
 - `MODEL_ENABLED` is the master switch for model calls. Kyle switched it on on
   2026-11-13, after the guardrails were deployed and the security review (plan step
   1.14) was done. Turning it on or off is Kyle's decision.
-- The prices in `wrangler.jsonc` must match the model named there. Change them in the
-  same commit as the model.
+- The prices in `wrangler.jsonc` and `src/news/settings.ts` must match the models
+  named there. Change them in the same commit as the model.
 
 ## Conventions
 

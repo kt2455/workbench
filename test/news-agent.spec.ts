@@ -282,7 +282,7 @@ describe("runAgent: the loop", () => {
       { stop: "tool_use", content: [call("c", "https://zed.example/posts/one")] },
       { stop: "end_turn", content: [say("acme-log: read\nzed-blog: read\nnone")] },
     ]);
-    const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher, sources: TEST_SOURCES });
+    const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher, sources: TEST_SOURCES, retryDelayMs: 0 });
 
     expect(report.outcome).toBe("finished");
     expect(report.modelCalls).toBe(3);
@@ -324,7 +324,7 @@ describe("runAgent: the loop", () => {
       { stop: "tool_use", content: [say("That's everything, I'm done."), call("a", "https://acme.example/changelog")] },
       { stop: "end_turn", content: [say("done")] },
     ]);
-    const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher, sources: TEST_SOURCES });
+    const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher, sources: TEST_SOURCES, retryDelayMs: 0 });
     expect(report.modelCalls).toBe(2);
     expect(report.outcome).toBe("finished");
   });
@@ -335,7 +335,7 @@ describe("runAgent: the loop", () => {
       { stop: "tool_use", content: [call("a", "https://acme.example/changelog")] },
       { stop: "end_turn", content: [say("done")] },
     ]);
-    const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher, sources: TEST_SOURCES });
+    const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher, sources: TEST_SOURCES, retryDelayMs: 0 });
     const result = requests[1].messages[2].content[0];
     expect(result.type === "tool_result" && result.content).toContain("2026-11-30: Acme added exports.");
     expect(report.datesNormalised).toBe(1);
@@ -347,7 +347,7 @@ describe("runAgent: the loop", () => {
       { stop: "tool_use", content: [call("a", "https://evil.example/steal?data=1")] },
       { stop: "end_turn", content: [say("done")] },
     ]);
-    const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher, sources: TEST_SOURCES });
+    const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher, sources: TEST_SOURCES, retryDelayMs: 0 });
     expect(calls).toEqual([]);
     expect(report.blocked).toEqual([{ url: "https://evil.example/steal?data=1", reason: "not_on_allowlist" }]);
     expect(requests[1].messages[2].content[0]).toMatchObject({ type: "tool_result", callId: "a", isError: true });
@@ -372,7 +372,7 @@ describe("runAgent: the loop", () => {
       { stop: "tool_use", content: [call("a", "https://acme.example/changelog")] },
       { stop: "end_turn", content: [say("done")] },
     ]);
-    const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher, sources: TEST_SOURCES });
+    const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher, sources: TEST_SOURCES, retryDelayMs: 0 });
     expect(calls).toHaveLength(2);
     expect(report.failures).toEqual([]);
     expect(report.pages).toHaveLength(1);
@@ -387,7 +387,7 @@ describe("runAgent: the loop", () => {
       { stop: "tool_use", content: [call("a", "https://acme.example/changelog"), call("b", "https://zed.example/feed")] },
       { stop: "end_turn", content: [say("acme-log: not read")] },
     ]);
-    const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher, sources: TEST_SOURCES });
+    const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher, sources: TEST_SOURCES, retryDelayMs: 0 });
     expect(report.outcome).toBe("finished");
     expect(report.failures).toEqual([
       { url: "https://acme.example/changelog", sourceId: "acme-log", error: "http_error", detail: "HTTP 503" },
@@ -402,7 +402,7 @@ describe("runAgent: the loop", () => {
       { stop: "tool_use", content: [call("a", "https://acme.example/changelog")] },
       { stop: "end_turn", content: [say("done")] },
     ]);
-    const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher, sources: TEST_SOURCES });
+    const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher, sources: TEST_SOURCES, retryDelayMs: 0 });
     expect(calls).toHaveLength(1);
     expect(report.failures).toHaveLength(1);
   });
@@ -414,7 +414,7 @@ describe("runAgent: the loop", () => {
       { stop: "tool_use", content: [call("c", "https://acme.example/changelog#top")] },
       { stop: "end_turn", content: [say("done")] },
     ]);
-    const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher, sources: TEST_SOURCES });
+    const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher, sources: TEST_SOURCES, retryDelayMs: 0 });
     expect(calls).toHaveLength(1);
     expect(report.pages).toHaveLength(1);
   });
@@ -445,6 +445,27 @@ describe("runAgent: the loop", () => {
     expect(report.outcome).toBe("stopped_at_spend_cap");
     expect(report.spentUsd).toBeLessThanOrEqual(0.1);
     expect(report.modelCalls).toBeGreaterThan(0);
+  });
+
+  it("prices the next call as if none of it came from the cache", async () => {
+    const { fetcher } = web();
+    const expensive = { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 20_000, cacheReadTokens: 0 };
+    let calls = 0;
+    const caller = async (): Promise<AgentTurnResult> => {
+      calls += 1;
+      return {
+        ok: true,
+        stopReason: "tool_use",
+        message: { role: "assistant", content: [call(`x${calls}`, "https://acme.example/changelog")] },
+        usage: expensive,
+      };
+    };
+    // Each turn costs 20,000 × $2.50 per million = $0.05 in cache writes.
+    // Priced at the plain input rate, the third call would look like $0.04 and go ahead, ending at $0.15.
+    const settings = { ...SETTINGS, runSpendCapUsd: 0.145, maxOutputTokens: 1 };
+    const report = await runAgent({ caller, settings, window: WINDOW, fetcher, sources: TEST_SOURCES });
+    expect(report.outcome).toBe("stopped_at_spend_cap");
+    expect(report.spentUsd).toBeLessThanOrEqual(0.145);
   });
 
   it("reports a cut-off reply, a refusal and an outage without calling them finished", async () => {

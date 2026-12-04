@@ -100,6 +100,8 @@ export interface RunOptions {
   window: { from: string; to: string };
   fetcher?: Fetcher;
   sources?: readonly Source[];
+  /** How long to wait before retrying a transient fetch failure. */
+  retryDelayMs?: number;
 }
 
 /** What one turn cost, in US dollars. */
@@ -162,6 +164,7 @@ export async function runAgent(options: RunOptions): Promise<RunReport> {
   const { caller, settings, window } = options;
   const sources = options.sources ?? SOURCES;
   const fetcher = options.fetcher ?? fetch;
+  const retryDelayMs = options.retryDelayMs ?? 2000;
 
   const report: RunReport = {
     outcome: "stopped_other",
@@ -199,7 +202,11 @@ export async function runAgent(options: RunOptions): Promise<RunReport> {
     claimed.add(decision.url);
     state.fetches += 1;
     let outcome = await fetchPage(decision.url, fetcher, sources);
-    if (!outcome.ok && isTransient(outcome)) outcome = await fetchPage(decision.url, fetcher, sources); // fixed locally: not news
+    if (!outcome.ok && isTransient(outcome)) {
+      // One more try after a short pause. If it works, that is not news.
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+      outcome = await fetchPage(decision.url, fetcher, sources);
+    }
     if (!outcome.ok) {
       report.failures.push({ url: decision.url, sourceId: decision.source.id, error: outcome.error, detail: outcome.detail });
       return { type: "tool_result", callId: call.id, content: `Fetch failed after a retry: ${outcome.detail}.`, isError: true };
@@ -221,8 +228,11 @@ export async function runAgent(options: RunOptions): Promise<RunReport> {
       report.outcome = "stopped_at_call_cap";
       break;
     }
+    // Price the whole prompt at the dearer of plain input and a cache write:
+    // with caching on, any part not read from the cache is billed as a write.
+    const promptPrice = Math.max(settings.loopPrices.input, settings.loopPrices.cacheWrite);
     const worstNext =
-      ((lastPromptTokens + roughTokens(addedChars)) * settings.loopPrices.input +
+      ((lastPromptTokens + roughTokens(addedChars)) * promptPrice +
         settings.maxOutputTokens * settings.loopPrices.output) /
       1_000_000;
     if (report.spentUsd + worstNext > settings.runSpendCapUsd) {

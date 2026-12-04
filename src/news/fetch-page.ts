@@ -60,15 +60,20 @@ export async function fetchPage(
     }
 
     if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => {});
       const location = response.headers.get("location");
       if (!location) return { ok: false, error: "http_error", detail: `HTTP ${response.status} with no location` };
       current = new URL(location, check.url).toString();
       continue;
     }
-    if (!response.ok) return { ok: false, error: "http_error", detail: `HTTP ${response.status}` };
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return { ok: false, error: "http_error", detail: `HTTP ${response.status}` };
+    }
 
     const type = (response.headers.get("content-type") ?? "").toLowerCase();
     if (!/^(text\/|application\/(xhtml\+xml|xml|rss\+xml|atom\+xml))/.test(type)) {
+      await response.body?.cancel().catch(() => {});
       return { ok: false, error: "not_text", detail: "not a text page" };
     }
 
