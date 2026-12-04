@@ -163,3 +163,122 @@ export async function callTool(apiKey: string, request: ToolRequest): Promise<To
     return { ok: false, reason: "unavailable" };
   }
 }
+
+/*
+ * Agent turns: one step of a conversation in which the model may call tools.
+ *
+ * The rest of the code sees these plain shapes, never the provider's own. The
+ * provider's exact reply is also kept on each assistant message
+ * (`providerContent`) and sent back unchanged on the next turn: some models
+ * check that their earlier reasoning comes back exactly as they wrote it, and
+ * an unchanged history is also what lets the prompt cache work.
+ */
+
+export type AgentBlock =
+  | { type: "text"; text: string }
+  | { type: "tool_call"; id: string; name: string; input: unknown }
+  | { type: "tool_result"; callId: string; content: string; isError: boolean };
+
+export interface AgentMessage {
+  role: "user" | "assistant";
+  content: AgentBlock[];
+  /** The provider's reply exactly as received. Only this file reads it. */
+  providerContent?: unknown;
+}
+
+export interface AgentTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface AgentTurnRequest {
+  model: string;
+  system: string;
+  messages: AgentMessage[];
+  tools: AgentTool[];
+  maxOutputTokens: number;
+  timeoutMs?: number;
+}
+
+/**
+ * Why the model stopped. The loop keeps going only on `tool_use`.
+ * `pause_turn` means the provider paused a long turn and it should be resumed.
+ */
+export type StopReason = "tool_use" | "end_turn" | "max_tokens" | "refusal" | "pause_turn" | "other";
+
+export interface TurnUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheWriteTokens: number;
+  cacheReadTokens: number;
+}
+
+export type AgentTurnResult =
+  | { ok: true; stopReason: StopReason; message: AgentMessage; usage: TurnUsage }
+  | { ok: false; reason: "unavailable" };
+
+export type AgentTurnCaller = (request: AgentTurnRequest) => Promise<AgentTurnResult>;
+
+function toProviderMessage(message: AgentMessage): Anthropic.MessageParam {
+  if (message.role === "assistant" && message.providerContent !== undefined) {
+    return { role: "assistant", content: message.providerContent as Anthropic.ContentBlockParam[] };
+  }
+  const content: Anthropic.ContentBlockParam[] = message.content.map((block) => {
+    switch (block.type) {
+      case "text":
+        return { type: "text", text: block.text };
+      case "tool_call":
+        return { type: "tool_use", id: block.id, name: block.name, input: block.input };
+      case "tool_result":
+        return { type: "tool_result", tool_use_id: block.callId, content: block.content, is_error: block.isError };
+    }
+  });
+  return { role: message.role, content };
+}
+
+const STOP_REASONS: readonly StopReason[] = ["tool_use", "end_turn", "max_tokens", "refusal", "pause_turn"];
+
+export async function callAgentTurn(apiKey: string, request: AgentTurnRequest): Promise<AgentTurnResult> {
+  try {
+    const client = new Anthropic({ apiKey, timeout: request.timeoutMs ?? 300_000, maxRetries: 0, logLevel: "off" });
+
+    const response = await client.messages.create({
+      model: request.model,
+      max_tokens: request.maxOutputTokens,
+      system: request.system,
+      messages: request.messages.map(toProviderMessage),
+      tools: request.tools.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        input_schema: tool.inputSchema as Anthropic.Tool.InputSchema,
+        strict: true,
+      })),
+      tool_choice: { type: "auto" },
+      // Caches everything up to the newest message, so each turn re-reads the
+      // earlier ones at a tenth of the price instead of paying for them again.
+      cache_control: { type: "ephemeral" },
+    });
+
+    const content: AgentBlock[] = [];
+    for (const block of response.content) {
+      if (block.type === "text") content.push({ type: "text", text: block.text });
+      if (block.type === "tool_use") content.push({ type: "tool_call", id: block.id, name: block.name, input: block.input });
+    }
+    const stop = response.stop_reason as string | null;
+    return {
+      ok: true,
+      stopReason: STOP_REASONS.includes(stop as StopReason) ? (stop as StopReason) : "other",
+      message: { role: "assistant", content, providerContent: response.content },
+      usage: {
+        inputTokens: response.usage.input_tokens,
+        outputTokens: response.usage.output_tokens,
+        cacheWriteTokens: response.usage.cache_creation_input_tokens ?? 0,
+        cacheReadTokens: response.usage.cache_read_input_tokens ?? 0,
+      },
+    };
+  } catch {
+    // The error is discarded on purpose. See the privacy rules in CLAUDE.md.
+    return { ok: false, reason: "unavailable" };
+  }
+}
