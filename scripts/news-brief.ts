@@ -1,0 +1,59 @@
+/**
+ * Runs the news brief prototype once (CCA-12). Started by hand from the
+ * "Run the news brief" job in the private kt2455/news-brief repository, never
+ * on a schedule.
+ *
+ * Reads the API key from the NEWS_AGENT_API_KEY environment variable, which
+ * the job fills from a GitHub secret that Kyle entered. The key is never
+ * printed. Writes the full results to OUT_DIR/run.json and prints a summary
+ * with numbers only.
+ *
+ * Optional: WINDOW_FROM and WINDOW_TO (YYYY-MM-DD) to cover other days than
+ * the last seven.
+ *
+ * Build and run: npm run news-brief:build && node dist/news-brief.mjs
+ */
+
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { isIsoDate } from "../src/news/claims";
+import { lastWeek, runBrief, summarise } from "../src/news/run";
+import { NEWS_AGENT_SETTINGS } from "../src/news/settings";
+import { callAgentTurn, callTool } from "../src/provider";
+
+const key = process.env.NEWS_AGENT_API_KEY ?? "";
+if (key === "") {
+  console.error("NEWS_AGENT_API_KEY is not set. Add it as a secret in the news-brief repository.");
+  process.exit(1);
+}
+
+const from = process.env.WINDOW_FROM ?? "";
+const to = process.env.WINDOW_TO ?? "";
+let window = lastWeek(new Date());
+if (from !== "" || to !== "") {
+  if (!isIsoDate(from) || !isIsoDate(to) || from > to) {
+    console.error("WINDOW_FROM and WINDOW_TO must both be YYYY-MM-DD dates, with FROM on or before TO.");
+    process.exit(1);
+  }
+  window = { from, to };
+}
+
+const run = await runBrief({
+  turnCaller: (request) => callAgentTurn(key, request),
+  toolCaller: (request) => callTool(key, request),
+  settings: NEWS_AGENT_SETTINGS,
+  window,
+});
+
+const outDir = process.env.OUT_DIR ?? "brief-output";
+mkdirSync(outDir, { recursive: true });
+writeFileSync(join(outDir, "run.json"), `${JSON.stringify(run, null, 2)}\n`);
+
+const summary = summarise(run);
+console.log(summary);
+if (process.env.GITHUB_STEP_SUMMARY) {
+  appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## News brief run\n\n\`\`\`\n${summary}\n\`\`\`\n`);
+}
+
+// A run that stopped early still writes its results, but the job shows as failed.
+if (run.agent.outcome !== "finished") process.exit(2);

@@ -36,6 +36,7 @@ const SETTINGS: AgentSettings = {
   extractModel: "extract-model-from-settings",
   extractPrices: { input: 0.1, output: 0.5, cacheWrite: 0.125, cacheRead: 0.01 },
   runSpendCapUsd: 1.5,
+  extractReserveUsd: 0.3,
   maxModelCalls: 20,
   maxOutputTokens: 4000,
 };
@@ -469,18 +470,26 @@ describe("runAgent: the loop", () => {
   });
 
   it("reports a cut-off reply, a refusal and an outage without calling them finished", async () => {
-    const cases: Array<[Parameters<typeof scriptedModel>[0][number], string]> = [
-      [{ stop: "max_tokens", content: [say("acme-log: re")] }, "reply_cut_off"],
-      [{ stop: "refusal", content: [] }, "refused"],
-      [{ unavailable: true }, "provider_unavailable"],
-      [{ stop: "other", content: [] }, "stopped_other"],
+    const cases: Array<[Parameters<typeof scriptedModel>[0], string]> = [
+      [[{ stop: "max_tokens", content: [say("acme-log: re")] }], "reply_cut_off"],
+      [[{ stop: "refusal", content: [] }], "refused"],
+      [[{ unavailable: true }, { unavailable: true }], "provider_unavailable"],
+      [[{ stop: "other", content: [] }], "stopped_other"],
     ];
-    for (const [turn, outcome] of cases) {
-      const { caller } = scriptedModel([turn]);
-      const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher: fakeWeb({}).fetcher, sources: TEST_SOURCES });
+    for (const [turns, outcome] of cases) {
+      const { caller } = scriptedModel(turns);
+      const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher: fakeWeb({}).fetcher, sources: TEST_SOURCES, retryDelayMs: 0 });
       expect(report.outcome).toBe(outcome);
       expect(report.finalNote).toBeNull();
     }
+  });
+
+  it("tries the model once more after an outage, and carries on if that works", async () => {
+    const { caller, requests } = scriptedModel([{ unavailable: true }, { stop: "end_turn", content: [say("done")] }]);
+    const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher: fakeWeb({}).fetcher, sources: TEST_SOURCES, retryDelayMs: 0 });
+    expect(report).toMatchObject({ outcome: "finished", modelCalls: 1, finalNote: "done" });
+    expect(requests).toHaveLength(2);
+    expect(requests[1].messages).toEqual(requests[0].messages);
   });
 
   it("resumes a paused turn", async () => {

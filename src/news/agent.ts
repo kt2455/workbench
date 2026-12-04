@@ -240,13 +240,19 @@ export async function runAgent(options: RunOptions): Promise<RunReport> {
       break;
     }
 
-    const turn = await caller({
+    const request = {
       model: settings.loopModel,
       system: AGENT_PROMPT.text,
       messages,
       tools: [FETCH_TOOL],
       maxOutputTokens: settings.maxOutputTokens,
-    });
+    };
+    let turn = await caller(request);
+    if (!turn.ok) {
+      // An outage or overload may pass: one more try after a pause, as for fetches.
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs * 5));
+      turn = await caller(request);
+    }
     if (!turn.ok) {
       report.outcome = "provider_unavailable";
       break;
