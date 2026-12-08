@@ -79,6 +79,8 @@ export interface FetchFailure {
   sourceId: string | null;
   error: string;
   detail: string;
+  /** Where a redirect off the allowlist pointed (scheme, host and path), so a moved source can be fixed. */
+  redirectedTo?: string;
 }
 
 export interface RunReport {
@@ -205,14 +207,20 @@ export async function runAgent(options: RunOptions): Promise<RunReport> {
 
     claimed.add(decision.url);
     state.fetches += 1;
-    let outcome = await fetchPage(decision.url, fetcher, sources);
+    let outcome = await fetchPage(decision.url, fetcher, sources, window);
     if (!outcome.ok && isTransient(outcome)) {
       // One more try after a short pause. If it works, that is not news.
       await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
-      outcome = await fetchPage(decision.url, fetcher, sources);
+      outcome = await fetchPage(decision.url, fetcher, sources, window);
     }
     if (!outcome.ok) {
-      report.failures.push({ url: decision.url, sourceId: decision.source.id, error: outcome.error, detail: outcome.detail });
+      report.failures.push({
+        url: decision.url,
+        sourceId: decision.source.id,
+        error: outcome.error,
+        detail: outcome.detail,
+        ...(outcome.redirectedTo ? { redirectedTo: outcome.redirectedTo } : {}),
+      });
       return { type: "tool_result", callId: call.id, content: `Fetch failed after a retry: ${outcome.detail}.`, isError: true };
     }
 
@@ -222,7 +230,11 @@ export async function runAgent(options: RunOptions): Promise<RunReport> {
     byUrl.set(decision.url, page);
     byUrl.set(outcome.url, page);
     report.pages.push(page);
-    const note = outcome.truncated ? "\n[The page was cut off here because it is long.]" : "";
+    const dropped =
+      outcome.itemsOutsideWindow > 0
+        ? `\n[${outcome.itemsOutsideWindow} feed items dated outside the window were left out before you saw this.]`
+        : "";
+    const note = `${dropped}${outcome.truncated ? "\n[The page was cut off here because it is long.]" : ""}`;
     return { type: "tool_result", callId: call.id, content: `${cleaned.text}${note}`, isError: false };
   }
 
