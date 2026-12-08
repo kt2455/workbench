@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Fetcher } from "../src/news/fetch-page";
-import { lastWeek, parseWindow, placeInWindow, runBrief, summarise } from "../src/news/run";
+import { MAX_FEED_CHARS, MAX_PAGE_CHARS, type Fetcher } from "../src/news/fetch-page";
+import { lastWeek, parseWindow, placeInWindow, runBrief, splitForExtraction, summarise } from "../src/news/run";
 import type { AgentSettings } from "../src/news/settings";
 import type { Source } from "../src/news/sources";
 import type { AgentTurnRequest, AgentTurnResult, ToolRequest, ToolResult } from "../src/provider";
@@ -162,6 +162,72 @@ describe("runBrief", () => {
     const run = await runBrief({ turnCaller: loopModel().caller, toolCaller: extract.caller, settings: SETTINGS, window: WINDOW, fetcher: web, sources: SOURCES });
     expect(run.extractionGaps).toEqual([{ url: "https://pundit.example/feed", sourceId: "pundit", reason: "no_tool_call" }]);
     expect(run.claims.every((c) => c.source_id === "acme-log")).toBe(true);
+  });
+});
+
+describe("long feeds", () => {
+  const item = (i: number) =>
+    `<item><title>Pundit note ${i}</title><pubDate>Mon, 30 Nov 2026 10:00:00 GMT</pubDate><description>${"z".repeat(1500)}</description></item>`;
+  const feed = `<rss><channel>${Array.from({ length: 50 }, (_, i) => item(i)).join("")}</channel></rss>`;
+  const feedWeb: Fetcher = async (url) => {
+    if (url === "https://acme.example/changelog") return new Response(ACME, { headers: { "content-type": "text/plain" } });
+    if (url === "https://pundit.example/feed") return new Response(feed, { headers: { "content-type": "application/rss+xml" } });
+    throw new Error(`unexpected fetch of ${url}`);
+  };
+
+  it("gives a feed more room than a page, and extracts it in page-sized parts", async () => {
+    const extract = extractModel();
+    const run = await runBrief({ turnCaller: loopModel().caller, toolCaller: extract.caller, settings: SETTINGS, window: WINDOW, fetcher: feedWeb, sources: SOURCES });
+    const punditCalls = extract.requests.filter((r) => r.user.includes("Pundit note"));
+    // About 77,000 characters of feed: more than one page, less than the feed ceiling.
+    expect(punditCalls.length).toBe(3);
+    for (const r of punditCalls) expect(r.user.length).toBeLessThan(MAX_PAGE_CHARS + 5000);
+    // Every item reached extraction once: nothing lost at the joins.
+    for (let i = 0; i < 50; i += 1) {
+      expect(punditCalls.filter((r) => r.user.includes(`Pundit note ${i}\n`)).length, `item ${i}`).toBe(1);
+    }
+    expect(run.extractionGaps).toEqual([]);
+  });
+
+  it("checks the spend cap before each part, not once per page", async () => {
+    // Each feed part reports a costly call: 20,000 tokens in and 8,000 out, about $0.006.
+    const extract = extractModel({ "Pundit note": { ok: true, inputTokens: 20_000, outputTokens: 8000, input: { claims: [] } } });
+    // The long feed makes the loop stop at its cap after one call ($0.008). After the
+    // Acme page and one feed part, the next part's worst case (about $0.006) would
+    // pass $0.019, so the other two parts are skipped.
+    const run = await runBrief({
+      turnCaller: loopModel().caller,
+      toolCaller: extract.caller,
+      settings: { ...SETTINGS, runSpendCapUsd: 0.019, extractReserveUsd: 0, maxOutputTokens: 100 },
+      window: WINDOW,
+      fetcher: feedWeb,
+      sources: SOURCES,
+    });
+    expect(extract.requests).toHaveLength(2);
+    expect(run.extractionGaps).toEqual([
+      { url: "https://pundit.example/feed", sourceId: "pundit", reason: "skipped_at_spend_cap" },
+      { url: "https://pundit.example/feed", sourceId: "pundit", reason: "skipped_at_spend_cap" },
+    ]);
+    expect(run.agent.spentUsd).toBeCloseTo(0.008);
+    expect(run.totalSpentUsd).toBeLessThanOrEqual(0.019);
+  });
+
+  it("splits at line breaks and keeps every character", () => {
+    expect(splitForExtraction("short")).toEqual(["short"]);
+    expect(splitForExtraction("")).toEqual([""]);
+    const lines = Array.from({ length: 30 }, (_, i) => `line ${i} ${"q".repeat(90)}`);
+    const parts = splitForExtraction(lines.join("\n"), 1000);
+    for (const part of parts) expect(part.length).toBeLessThanOrEqual(1000);
+    expect(parts.join("\n")).toBe(lines.join("\n"));
+  });
+
+  it("hard-splits a single line longer than the limit", () => {
+    const parts = splitForExtraction("x".repeat(2500), 1000);
+    expect(parts.map((p) => p.length)).toEqual([1000, 1000, 500]);
+  });
+
+  it("has a feed ceiling above the page ceiling", () => {
+    expect(MAX_FEED_CHARS).toBeGreaterThan(MAX_PAGE_CHARS);
   });
 });
 

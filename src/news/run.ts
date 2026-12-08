@@ -22,7 +22,25 @@ import type { AgentSettings } from "./settings";
 import { SOURCES, type Source, type SourceGroup } from "./sources";
 
 /**
- * Worst case for extracting one page: the prompt, the tool's form and a full
+ * Splits a page into parts of at most `limit` characters, at line breaks where
+ * it can, so each extraction call sees no more than a normal page. A long feed
+ * becomes several parts, each with its own claim limit and checks.
+ */
+export function splitForExtraction(text: string, limit: number = MAX_PAGE_CHARS): string[] {
+  const parts: string[] = [];
+  let rest = text;
+  while (rest.length > limit) {
+    const cut = rest.lastIndexOf("\n", limit);
+    const at = cut > limit / 2 ? cut : limit;
+    parts.push(rest.slice(0, at));
+    rest = rest.slice(at).replace(/^\n/, "");
+  }
+  if (rest.length > 0 || parts.length === 0) parts.push(rest);
+  return parts;
+}
+
+/**
+ * Worst case for extracting one part of a page: the prompt, the tool's form and a full
  * page in, counted at one token per 2 characters (real text averages nearer
  * 4), and a full reply out.
  */
@@ -44,7 +62,7 @@ export interface BriefRun {
   claims: BriefClaim[];
   /** Claims set aside by the checks in src/news/claims.ts, counted by reason. */
   rejectedByReason: Partial<Record<RejectReason, number>>;
-  /** Pages whose extraction failed or was skipped. */
+  /** Pages (or parts of a long page) whose extraction failed or was skipped. */
   extractionGaps: Array<{ url: string; sourceId: string; reason: string }>;
   /** Sources with no page read at all this run: the brief's coverage-gaps line. */
   sourcesNotRead: string[];
@@ -92,22 +110,24 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
   const extractionGaps: BriefRun["extractionGaps"] = [];
 
   for (const page of report.pages) {
-    if (report.spentUsd + extractSpent + worstPage > settings.runSpendCapUsd) {
-      extractionGaps.push({ url: page.url, sourceId: page.sourceId, reason: "skipped_at_spend_cap" });
-      continue;
-    }
-    const result = await extractClaims({ url: page.url, text: page.text }, { model: settings.extractModel, caller: options.toolCaller });
-    extractSpent += (result.inputTokens * prices.input + result.outputTokens * prices.output) / 1_000_000;
-    if (!result.ok) {
-      extractionGaps.push({ url: page.url, sourceId: page.sourceId, reason: result.reason });
-      continue;
-    }
     const source = byId.get(page.sourceId);
     const label = labelFor(source?.group ?? "commentary");
-    for (const claim of result.claims) {
-      claims.push({ ...claim, source_id: page.sourceId, label, window: placeInWindow(claim.published_date, window) });
+    for (const part of splitForExtraction(page.text)) {
+      if (report.spentUsd + extractSpent + worstPage > settings.runSpendCapUsd) {
+        extractionGaps.push({ url: page.url, sourceId: page.sourceId, reason: "skipped_at_spend_cap" });
+        continue;
+      }
+      const result = await extractClaims({ url: page.url, text: part }, { model: settings.extractModel, caller: options.toolCaller });
+      extractSpent += (result.inputTokens * prices.input + result.outputTokens * prices.output) / 1_000_000;
+      if (!result.ok) {
+        extractionGaps.push({ url: page.url, sourceId: page.sourceId, reason: result.reason });
+        continue;
+      }
+      for (const claim of result.claims) {
+        claims.push({ ...claim, source_id: page.sourceId, label, window: placeInWindow(claim.published_date, window) });
+      }
+      for (const rejected of result.rejected) rejectedByReason[rejected.reason] = (rejectedByReason[rejected.reason] ?? 0) + 1;
     }
-    for (const rejected of result.rejected) rejectedByReason[rejected.reason] = (rejectedByReason[rejected.reason] ?? 0) + 1;
   }
 
   const read = new Set(report.pages.map((p) => p.sourceId));
