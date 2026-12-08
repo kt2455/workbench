@@ -244,19 +244,33 @@ describe("long feeds", () => {
     const parts = splitForExtraction(`Short item\n2026-12-01\nhello\n\n${post}`, 1000);
     expect(parts.length).toBeGreaterThan(2);
     for (const part of parts.slice(2)) {
-      expect(part.startsWith(`A long post\nhttps://pundit.example/long\n2026-12-02\n${CONTINUED}\n`)).toBe(true);
+      expect(part.startsWith(`A long post\n2026-12-02\n${CONTINUED}\n`)).toBe(true);
     }
     // A cut between items carries nothing over.
     const between = splitForExtraction(`${"a".repeat(600)}\n\n${"b".repeat(600)}`, 1000);
     expect(between).toEqual(["a".repeat(600), "b".repeat(600)]);
   });
 
+  it("finds the date line even when it is not among the first three lines", () => {
+    // Laid out like a Substack item: title, description lines, then the date.
+    const item = `Field notes on agents\nA short summary\nof the post\nby its author\nhttps://pundit.example/p/notes\n2026-12-06\n${Array.from({ length: 40 }, (_, i) => `para ${i} ${"r".repeat(80)}`).join("\n")}`;
+    const parts = splitForExtraction(item, 1000);
+    expect(parts.length).toBeGreaterThan(1);
+    for (const part of parts.slice(1)) expect(part.startsWith(`Field notes on agents\n2026-12-06\n${CONTINUED}\n`)).toBe(true);
+  });
+
   it("hard-splits a single line longer than the limit, and still finishes", () => {
     const parts = splitForExtraction("x".repeat(2500), 1000);
     for (const part of parts) expect(part.length).toBeLessThanOrEqual(1000);
     expect(parts.map(own).join("")).toBe("x".repeat(2500));
-    // Small limits still make progress despite the carried lines.
-    expect(splitForExtraction("y\n".repeat(400), 200).length).toBeGreaterThan(1);
+    // Small limits still finish despite the carried lines.
+    for (const limit of [200, 120, 100, 40]) {
+      const text = `Title\n2026-12-01\n${"y\n".repeat(400)}`;
+      const small = splitForExtraction(text, limit);
+      for (const part of small) expect(part.length, `limit ${limit}`).toBeLessThanOrEqual(limit);
+      const squash = (t: string) => t.replace(/\n+/g, "\n").replace(/\n$/, "");
+      expect(squash(small.map(own).join("\n")), `limit ${limit}`).toBe(squash(text));
+    }
   });
 
   it("has a feed ceiling above the page ceiling", () => {
