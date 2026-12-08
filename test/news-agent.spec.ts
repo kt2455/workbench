@@ -196,6 +196,14 @@ describe("fetchPage", () => {
     expect(text).not.toContain("<");
   });
 
+  it("keeps the machine-readable date of a time element", () => {
+    const html = '<p>Released <relative-time datetime="2026-12-04T17:00:00Z">3 days ago</relative-time> and <time datetime="2026-12-01">Tuesday</time>.</p>';
+    const text = toText(html, "https://zed.example/posts/a");
+    expect(text).toContain("2026-12-04T17:00:00Z");
+    expect(text).toContain("2026-12-01");
+    expect(postToolUse(text).text).toContain("2026-12-04");
+  });
+
   it("follows a redirect that stays on the allowlist", async () => {
     const { fetcher, calls } = fakeWeb({
       "https://zed.example/feed": page("", "text/html", 301, { location: "/posts/feed-moved" }),

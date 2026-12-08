@@ -34,15 +34,32 @@ import { SOURCES, type Source, type SourceGroup } from "./sources";
 export function splitForExtraction(text: string, limit: number = MAX_PAGE_CHARS): string[] {
   const parts: string[] = [];
   let rest = text;
+  // A carried header adds at most a quarter of the limit plus the marker, so
+  // every pass still moves forward, and the worst case below has room for it.
   while (rest.length > limit) {
     const blank = rest.lastIndexOf("\n\n", limit - 2);
     const line = rest.lastIndexOf("\n", limit);
     const at = blank > limit / 2 ? blank : line > limit / 2 ? line : limit;
     parts.push(rest.slice(0, at));
+    // A cut inside an item (one long post or release) would leave the next
+    // part with no title or date, so its claims come out undated. Carry the
+    // item's first lines over, marked, so the extractor can still date them.
+    const midItem = at !== blank;
+    const itemStart = rest.lastIndexOf("\n\n", at - 1);
+    const header = midItem ? itemHeader(rest.slice(itemStart < 0 ? 0 : itemStart + 2, at), Math.min(300, Math.floor(limit / 4))) : "";
     rest = rest.slice(at).replace(/^\n+/, "");
+    if (header) rest = `${header}\n${CONTINUED}\n${rest}`;
   }
   if (rest.length > 0 || parts.length === 0) parts.push(rest);
   return parts;
+}
+
+/** Marks text carried over from the item a part continues. */
+export const CONTINUED = "(continued from the item above)";
+
+/** The first three lines of an item (in a feed: title, link, date), at most `max` characters. */
+function itemHeader(item: string, max: number): string {
+  return item.split("\n").filter((l) => l.trim() !== "" && l !== CONTINUED).slice(0, 3).join("\n").slice(0, max);
 }
 
 /**
