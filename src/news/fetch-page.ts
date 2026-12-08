@@ -197,6 +197,9 @@ async function readCapped(response: Response, limit: number): Promise<string> {
   return new TextDecoder().decode(all);
 }
 
+/** The line toText puts after every closing </item> or </entry> tag. */
+export const ITEM_END = "[end of item]";
+
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", "#39": "'" };
 
 function decode(text: string): string {
@@ -232,8 +235,9 @@ export function toText(markup: string, base: string): string {
         return target ? `${label} [${target}]` : label;
       })
       .replace(/<link\b[^>]*?\bhref\s*=\s*["']([^"']+)["'][^>]*\/?>/gi, (_m, href: string) => ` ${absolute(href)} `)
-      // A blank line after each feed item, so a long feed can be split between items.
-      .replace(/<\/(item|entry)\s*>/gi, "\n\n")
+      // A marked line after each feed item, so a long feed can be split between
+      // items. A blank line is not enough: posts have blank lines inside them.
+      .replace(/<\/(item|entry)\s*>/gi, `\n\n${ITEM_END}\n\n`)
       .replace(/<\/(p|div|li|h[1-6]|tr|title|br|section|article|pubdate|updated|published)\s*>|<br\s*\/?>/gi, "\n")
       .replace(/<[^>]+>/g, " ");
 
