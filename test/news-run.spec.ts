@@ -168,6 +168,7 @@ describe("runBrief", () => {
     });
     expect(extract.requests).toHaveLength(0);
     expect(run.extractionGaps.map((g) => g.reason)).toEqual(["skipped_at_spend_cap", "skipped_at_spend_cap"]);
+    expect(run.pages.flatMap((p) => p.parts.map((x) => x.gap))).toEqual(["skipped_at_spend_cap", "skipped_at_spend_cap"]);
     expect(run.agent.modelCalls).toBe(2);
     expect(run.totalSpentUsd).toBeLessThanOrEqual(0.018);
   });

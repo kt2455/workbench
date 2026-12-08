@@ -117,7 +117,7 @@ export interface BriefPage {
   parts: Array<{
     text: string;
     /** Why extraction of this part failed or was skipped, if it was. */
-    gap: string | null;
+    gap: "skipped_at_spend_cap" | Extract<Awaited<ReturnType<typeof extractClaims>>, { ok: false }>["reason"] | null;
     claims: number;
     /** What the checks set aside from this part, with what the model wrote. */
     rejected: Rejected[];
