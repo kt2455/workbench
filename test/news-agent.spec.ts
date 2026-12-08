@@ -571,7 +571,7 @@ describe("runAgent: the loop", () => {
     expect(report.modelCalls).toBeGreaterThan(0);
   });
 
-  it("prices the next call as if none of it came from the cache", async () => {
+  it("prices the next call as if none of it came from the cache, while the cache is not being read", async () => {
     const { fetcher } = web();
     const expensive = { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 20_000, cacheReadTokens: 0 };
     let calls = 0;
@@ -590,6 +590,42 @@ describe("runAgent: the loop", () => {
     const report = await runAgent({ caller, settings, window: WINDOW, fetcher, sources: TEST_SOURCES });
     expect(report.outcome).toBe("stopped_at_spend_cap");
     expect(report.spentUsd).toBeLessThanOrEqual(0.145);
+  });
+
+  it("prices the cached part at the cache-read rate once the cache is being read", async () => {
+    const { fetcher } = web();
+    // A large conversation that is read back from the cache on each call:
+    // 200,000 tokens read ($0.02) and 1,000 written ($0.0025) per call.
+    const cached = { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 1000, cacheReadTokens: 200_000 };
+    let calls = 0;
+    const caller = async (): Promise<AgentTurnResult> => {
+      calls += 1;
+      if (calls === 4) return { ok: true, stopReason: "end_turn", message: { role: "assistant", content: [say("done")] }, usage: cached };
+      return { ok: true, stopReason: "tool_use", message: { role: "assistant", content: [call(`x${calls}`, "https://acme.example/changelog")] }, usage: cached };
+    };
+    // At full price the next call would look like 201,000 × $2.50 per million, about $0.50,
+    // and a $0.30 cap would stop the run after one call. At the read rate it is about $0.02.
+    const settings = { ...SETTINGS, runSpendCapUsd: 0.3, maxOutputTokens: 1 };
+    const report = await runAgent({ caller, settings, window: WINDOW, fetcher, sources: TEST_SOURCES, retryDelayMs: 0 });
+    expect(report.outcome).toBe("finished");
+    expect(report.modelCalls).toBe(4);
+    expect(report.spentUsd).toBeLessThanOrEqual(0.3);
+  });
+
+  it("still stops when even the cached estimate would pass the cap", async () => {
+    const { fetcher } = web();
+    const cached = { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 1000, cacheReadTokens: 200_000 };
+    let calls = 0;
+    const caller = async (): Promise<AgentTurnResult> => {
+      calls += 1;
+      return { ok: true, stopReason: "tool_use", message: { role: "assistant", content: [call(`x${calls}`, "https://acme.example/changelog")] }, usage: cached };
+    };
+    // Each call costs about $0.0225, so a $0.05 cap allows two and stops before the third.
+    const settings = { ...SETTINGS, runSpendCapUsd: 0.05, maxOutputTokens: 1 };
+    const report = await runAgent({ caller, settings, window: WINDOW, fetcher, sources: TEST_SOURCES, retryDelayMs: 0 });
+    expect(report.outcome).toBe("stopped_at_spend_cap");
+    expect(report.modelCalls).toBe(2);
+    expect(report.spentUsd).toBeLessThanOrEqual(0.05);
   });
 
   it("reports a cut-off reply, a refusal and an outage without calling them finished", async () => {
