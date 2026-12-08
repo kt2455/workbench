@@ -103,7 +103,7 @@ export async function fetchPage(
     // Feeds list newest first and often run back months. Dropping the items dated
     // outside the window before the length cap means the cap cuts old news, not
     // the week we want.
-    const trimmed = window && /xml/.test(type) ? trimFeed(raw, window) : { markup: raw, dropped: 0 };
+    const trimmed = window && /rss|atom|application\/xml|text\/xml/.test(type) ? trimFeed(raw, window) : { markup: raw, dropped: 0 };
     const readable = /html|xml/.test(type) ? toText(trimmed.markup, check.url) : trimmed.markup;
     const truncated = readable.length > MAX_PAGE_CHARS;
     return {

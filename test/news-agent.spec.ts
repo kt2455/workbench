@@ -317,9 +317,14 @@ describe("trimming feeds to the window (trimFeed)", () => {
   it("does not trim HTML pages or a fetch with no window", async () => {
     const feed = `<rss>${rss("Tue, 03 Nov 2026 10:00:00 GMT", "old")}</rss>`;
     const html = `<html><body>${rss("Tue, 03 Nov 2026 10:00:00 GMT", "old")}</body></html>`;
-    const web = fakeWeb({ "https://zed.example/feed": page(feed, "application/rss+xml"), "https://zed.example/posts/a": page(html) });
+    const web = fakeWeb({
+      "https://zed.example/feed": page(feed, "application/rss+xml"),
+      "https://zed.example/posts/a": page(html),
+      "https://zed.example/posts/b": page(html, "application/xhtml+xml"),
+    });
     expect(await fetchPage("https://zed.example/feed", web.fetcher, TEST_SOURCES)).toMatchObject({ ok: true, itemsOutsideWindow: 0 });
     expect(await fetchPage("https://zed.example/posts/a", web.fetcher, TEST_SOURCES, WINDOW)).toMatchObject({ ok: true, itemsOutsideWindow: 0 });
+    expect(await fetchPage("https://zed.example/posts/b", web.fetcher, TEST_SOURCES, WINDOW)).toMatchObject({ ok: true, itemsOutsideWindow: 0 });
   });
 });
 
@@ -510,7 +515,7 @@ describe("runAgent: the loop", () => {
     const text = results[1].type === "tool_result" ? results[1].content : "";
     expect(text).toContain("new");
     expect(text).not.toContain("old");
-    expect(text).toContain("1 feed items dated outside the window were left out");
+    expect(text).toContain("1 feed item dated outside the window was left out");
   });
 
   it("fetches an address once, even when asked twice", async () => {

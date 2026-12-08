@@ -232,7 +232,7 @@ export async function runAgent(options: RunOptions): Promise<RunReport> {
     report.pages.push(page);
     const dropped =
       outcome.itemsOutsideWindow > 0
-        ? `\n[${outcome.itemsOutsideWindow} feed items dated outside the window were left out before you saw this.]`
+        ? `\n[${outcome.itemsOutsideWindow} feed ${outcome.itemsOutsideWindow === 1 ? "item" : "items"} dated outside the window ${outcome.itemsOutsideWindow === 1 ? "was" : "were"} left out before you saw this.]`
         : "";
     const note = `${dropped}${outcome.truncated ? "\n[The page was cut off here because it is long.]" : ""}`;
     return { type: "tool_result", callId: call.id, content: `${cleaned.text}${note}`, isError: false };
