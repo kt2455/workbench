@@ -23,28 +23,50 @@ const MAX_REDIRECTS = 3;
 const TIMEOUT_MS = 20_000;
 
 export type FetchOutcome =
-  | { ok: true; url: string; source: Source; text: string; truncated: boolean }
+  | {
+      ok: true;
+      url: string;
+      source: Source;
+      text: string;
+      truncated: boolean;
+      /** Feed items left out because they are dated well outside the window. */
+      itemsOutsideWindow: number;
+    }
   | {
       ok: false;
       error: "blocked" | "too_many_redirects" | "http_error" | "not_text" | "unreachable";
       /** A short fixed description for the model and the coverage report. Never page text. */
       detail: string;
+      /**
+       * For a redirect off the allowlist: where the site tried to send us, as
+       * scheme, host and path only (no query), so a moved source can be fixed.
+       */
+      redirectedTo?: string;
     };
+
+/** The days the brief covers, YYYY-MM-DD, both included. */
+export interface FeedWindow {
+  from: string;
+  to: string;
+}
 
 export async function fetchPage(
   address: string,
   fetcher: Fetcher = fetch,
   sources: readonly Source[] = SOURCES,
+  window?: FeedWindow,
 ): Promise<FetchOutcome> {
   let current = address;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     const check = checkFetch(current, sources);
     if (!check.allowed) {
+      if (hop === 0) return { ok: false, error: "blocked", detail: `refused: ${check.reason}` };
       return {
         ok: false,
         error: "blocked",
-        detail: hop === 0 ? `refused: ${check.reason}` : `redirected off the allowlist (${check.reason})`,
+        detail: `redirected off the allowlist (${check.reason})`,
+        redirectedTo: redirectTarget(current),
       };
     }
 
@@ -78,7 +100,11 @@ export async function fetchPage(
     }
 
     const raw = await readCapped(response, MAX_BODY_BYTES);
-    const readable = /html|xml/.test(type) ? toText(raw, check.url) : raw;
+    // Feeds list newest first and often run back months. Dropping the items dated
+    // outside the window before the length cap means the cap cuts old news, not
+    // the week we want.
+    const trimmed = window && /rss|atom|application\/xml|text\/xml/.test(type) ? trimFeed(raw, window) : { markup: raw, dropped: 0 };
+    const readable = /html|xml/.test(type) ? toText(trimmed.markup, check.url) : trimmed.markup;
     const truncated = readable.length > MAX_PAGE_CHARS;
     return {
       ok: true,
@@ -86,9 +112,54 @@ export async function fetchPage(
       source: check.source,
       text: truncated ? readable.slice(0, MAX_PAGE_CHARS) : readable,
       truncated,
+      itemsOutsideWindow: trimmed.dropped,
     };
   }
   return { ok: false, error: "too_many_redirects", detail: `more than ${MAX_REDIRECTS} redirects` };
+}
+
+/** Scheme, host and path of a redirect target, without the query, capped in length. */
+function redirectTarget(address: string): string {
+  try {
+    const url = new URL(address);
+    return `${url.protocol}//${url.host}${url.pathname}`.slice(0, 200);
+  } catch {
+    return "(not an address)";
+  }
+}
+
+const DAY_MS = 86_400_000;
+
+/**
+ * Removes RSS items and Atom entries dated outside the window, with one day of
+ * margin on each side because feeds use UTC and sites use local time. An item
+ * with no date, or a date that cannot be read, is kept: when unsure, keep it.
+ */
+export function trimFeed(markup: string, window: FeedWindow): { markup: string; dropped: number } {
+  const start = Date.parse(`${window.from}T00:00:00Z`) - DAY_MS;
+  const end = Date.parse(`${window.to}T00:00:00Z`) + 2 * DAY_MS;
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return { markup, dropped: 0 };
+
+  let dropped = 0;
+  const result = markup.replace(/<(item|entry)\b[\s\S]*?<\/\1\s*>/gi, (block) => {
+    const time = itemTime(block);
+    if (time === null || (time >= start && time < end)) return block;
+    dropped += 1;
+    return "";
+  });
+  return { markup: result, dropped };
+}
+
+/** The item's own date: published first, then pubDate or dc:date, then updated. */
+function itemTime(block: string): number | null {
+  for (const tag of ["published", "pubDate", "dc:date", "updated"]) {
+    const match = new RegExp(`<${tag}\\b[^>]*>\\s*(?:<!\\[CDATA\\[)?([^<\\]]+)`, "i").exec(block);
+    if (match) {
+      const time = Date.parse(match[1].trim());
+      return Number.isFinite(time) ? time : null;
+    }
+  }
+  return null;
 }
 
 /** Reads at most `limit` bytes of a body, so a huge page cannot fill memory. */

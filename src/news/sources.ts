@@ -15,8 +15,10 @@
  * the address prefixes the agent may follow from there, so it can open an
  * article linked from the feed without being able to wander off the site.
  *
- * The addresses were checked by web search on 2026-12-04. A wrong one shows up
- * on the first run as a coverage gap, not as a silent miss.
+ * The addresses were checked by web search on 2026-12-04. Four were changed on
+ * 2026-12-08 after the first run: claude-code, gemini-api, latent-space and
+ * import-ai. A wrong one
+ * shows up as a coverage gap, not as a silent miss.
  */
 
 /** Groups decide labelling: changelogs and company blogs are "announced", the rest "commentary". */
@@ -47,8 +49,10 @@ export const SOURCES: readonly Source[] = [
     id: "claude-code",
     name: "Claude Code changelog",
     group: "changelog",
-    start: "https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md",
-    allow: ["https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md"],
+    // The releases feed, not CHANGELOG.md: the changelog has version numbers but
+    // no dates, so nothing in it could be placed in the window.
+    start: "https://github.com/anthropics/claude-code/releases.atom",
+    allow: ["https://github.com/anthropics/claude-code/releases.atom", "https://github.com/anthropics/claude-code/releases"],
   },
   {
     id: "openai-api",
@@ -62,6 +66,9 @@ export const SOURCES: readonly Source[] = [
     name: "Gemini API changelog",
     group: "changelog",
     start: "https://ai.google.dev/gemini-api/docs/changelog",
+    // The first run was redirected off this address to somewhere unknown. The
+    // run report now records where a refused redirect points, so the next run
+    // will show the target and this entry can be fixed then.
     allow: ["https://ai.google.dev/gemini-api/docs/changelog"],
   },
   {
@@ -112,8 +119,10 @@ export const SOURCES: readonly Source[] = [
     id: "latent-space",
     name: "Latent Space",
     group: "commentary",
-    start: "https://www.latent.space/feed",
-    allow: ["https://www.latent.space/"],
+    // Moved off www.latent.space. This feed is articles and podcasts without
+    // the daily AI News briefing, which would crowd out everything else.
+    start: "https://latent.space/feeds/no-ainews.xml",
+    allow: ["https://latent.space/"],
   },
   {
     id: "interconnects",
@@ -126,8 +135,10 @@ export const SOURCES: readonly Source[] = [
     id: "import-ai",
     name: "Import AI (Jack Clark)",
     group: "commentary",
-    start: "https://importai.substack.com/feed",
-    allow: ["https://importai.substack.com/", "https://jack-clark.net/"],
+    // Substack refused GitHub's servers (HTTP 403). The same issues are posted
+    // on jack-clark.net, a WordPress site with the standard feed address.
+    start: "https://jack-clark.net/feed/",
+    allow: ["https://jack-clark.net/"],
     note: "Jack Clark co-founded Anthropic.",
   },
 ];

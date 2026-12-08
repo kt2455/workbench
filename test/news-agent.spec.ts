@@ -10,7 +10,7 @@ import {
   turnCostUsd,
 } from "../src/news/agent";
 import { normaliseDates } from "../src/news/dates";
-import { fetchPage, MAX_PAGE_CHARS, toText, type Fetcher } from "../src/news/fetch-page";
+import { fetchPage, MAX_PAGE_CHARS, toText, trimFeed, type Fetcher } from "../src/news/fetch-page";
 import type { AgentSettings } from "../src/news/settings";
 import { checkFetch, SOURCES, type Source } from "../src/news/sources";
 import {
@@ -213,6 +213,24 @@ describe("fetchPage", () => {
     expect(calls).toEqual(["https://zed.example/feed"]);
   });
 
+  it("records where a refused redirect pointed, without the query", async () => {
+    const { fetcher } = fakeWeb({
+      "https://zed.example/feed": page("", "text/html", 302, { location: "https://moved.example/new/feed?token=abc" }),
+    });
+    expect(await fetchPage("https://zed.example/feed", fetcher, TEST_SOURCES)).toEqual({
+      ok: false,
+      error: "blocked",
+      detail: "redirected off the allowlist (not_on_allowlist)",
+      redirectedTo: "https://moved.example/new/feed",
+    });
+  });
+
+  it("does not record a target when the first address itself is refused", async () => {
+    const result = await fetchPage("https://evil.example/", fakeWeb({}).fetcher, TEST_SOURCES);
+    expect(result).toMatchObject({ ok: false, error: "blocked" });
+    expect(result).not.toHaveProperty("redirectedTo");
+  });
+
   it("gives up after three redirects", async () => {
     const loop = () => page("", "text/html", 302, { location: "https://zed.example/feed" });
     const { fetcher } = fakeWeb({ "https://zed.example/feed": loop });
@@ -243,6 +261,70 @@ describe("fetchPage", () => {
     const result = await fetchPage("https://acme.example/changelog", fetcher, TEST_SOURCES);
     expect(result).toMatchObject({ ok: true, truncated: true });
     if (result.ok) expect(result.text).toHaveLength(MAX_PAGE_CHARS);
+  });
+});
+
+describe("trimming feeds to the window (trimFeed)", () => {
+  const rss = (date: string, title: string) => `<item><title>${title}</title><pubDate>${date}</pubDate></item>`;
+  const atom = (date: string, title: string) => `<entry><title>${title}</title><published>${date}</published><updated>2026-12-07T00:00:00Z</updated></entry>`;
+
+  it("drops RSS items dated outside the window, with a day of margin", () => {
+    const feed =
+      "<rss><channel>" +
+      rss("Mon, 07 Dec 2026 10:00:00 GMT", "too new") +
+      rss("Fri, 04 Dec 2026 10:00:00 GMT", "margin after") +
+      rss("Wed, 02 Dec 2026 10:00:00 GMT", "inside") +
+      rss("Thu, 26 Nov 2026 10:00:00 GMT", "margin before") +
+      rss("Tue, 24 Nov 2026 10:00:00 GMT", "too old") +
+      "</channel></rss>";
+    const { markup, dropped } = trimFeed(feed, WINDOW);
+    expect(dropped).toBe(2);
+    expect(markup).toContain("inside");
+    expect(markup).toContain("margin after");
+    expect(markup).toContain("margin before");
+    expect(markup).not.toContain("too new");
+    expect(markup).not.toContain("too old");
+  });
+
+  it("uses an Atom entry's published date before its updated date", () => {
+    const feed = `<feed>${atom("2026-12-01T09:00:00Z", "inside")}${atom("2026-10-01T09:00:00Z", "old")}</feed>`;
+    const { markup, dropped } = trimFeed(feed, WINDOW);
+    expect(dropped).toBe(1);
+    expect(markup).toContain("inside");
+    expect(markup).not.toContain("old");
+  });
+
+  it("keeps an item with no date or a date it cannot read", () => {
+    const feed = `<rss><item><title>no date</title></item>${rss("sometime soon", "bad date")}</rss>`;
+    expect(trimFeed(feed, WINDOW)).toEqual({ markup: feed, dropped: 0 });
+  });
+
+  it("leaves everything alone if the window cannot be read", () => {
+    const feed = rss("Tue, 24 Nov 2020 10:00:00 GMT", "old");
+    expect(trimFeed(feed, { from: "soon", to: "later" })).toEqual({ markup: feed, dropped: 0 });
+  });
+
+  it("trims a feed before the length cap, so old items cannot push the week out", async () => {
+    const filler = "y".repeat(2000);
+    const old = Array.from({ length: 30 }, (_, i) => rss("Tue, 03 Nov 2026 10:00:00 GMT", `old ${i} ${filler}`)).join("");
+    const feed = `<rss>${old}${rss("Tue, 01 Dec 2026 10:00:00 GMT", "the week's news")}</rss>`;
+    const { fetcher } = fakeWeb({ "https://zed.example/feed": page(feed, "application/rss+xml") });
+    const result = await fetchPage("https://zed.example/feed", fetcher, TEST_SOURCES, WINDOW);
+    expect(result).toMatchObject({ ok: true, truncated: false, itemsOutsideWindow: 30 });
+    if (result.ok) expect(result.text).toContain("the week's news");
+  });
+
+  it("does not trim HTML pages or a fetch with no window", async () => {
+    const feed = `<rss>${rss("Tue, 03 Nov 2026 10:00:00 GMT", "old")}</rss>`;
+    const html = `<html><body>${rss("Tue, 03 Nov 2026 10:00:00 GMT", "old")}</body></html>`;
+    const web = fakeWeb({
+      "https://zed.example/feed": page(feed, "application/rss+xml"),
+      "https://zed.example/posts/a": page(html),
+      "https://zed.example/posts/b": page(html, "application/xhtml+xml"),
+    });
+    expect(await fetchPage("https://zed.example/feed", web.fetcher, TEST_SOURCES)).toMatchObject({ ok: true, itemsOutsideWindow: 0 });
+    expect(await fetchPage("https://zed.example/posts/a", web.fetcher, TEST_SOURCES, WINDOW)).toMatchObject({ ok: true, itemsOutsideWindow: 0 });
+    expect(await fetchPage("https://zed.example/posts/b", web.fetcher, TEST_SOURCES, WINDOW)).toMatchObject({ ok: true, itemsOutsideWindow: 0 });
   });
 });
 
@@ -406,6 +488,34 @@ describe("runAgent: the loop", () => {
     const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher, sources: TEST_SOURCES, retryDelayMs: 0 });
     expect(calls).toHaveLength(1);
     expect(report.failures).toHaveLength(1);
+  });
+
+  it("reports where a redirect off the allowlist pointed, and tells the model about trimmed feed items", async () => {
+    const feed = `<rss><item><title>old</title><pubDate>Tue, 03 Nov 2026 10:00:00 GMT</pubDate></item><item><title>new</title><pubDate>Tue, 01 Dec 2026 10:00:00 GMT</pubDate></item></rss>`;
+    const { fetcher } = fakeWeb({
+      "https://acme.example/changelog": page("", "text/html", 301, { location: "https://moved.example/changelog" }),
+      "https://zed.example/feed": page(feed, "application/rss+xml"),
+    });
+    const { caller, requests } = scriptedModel([
+      { stop: "tool_use", content: [call("a", "https://acme.example/changelog"), call("b", "https://zed.example/feed")] },
+      { stop: "end_turn", content: [say("done")] },
+    ]);
+    const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher, sources: TEST_SOURCES, retryDelayMs: 0 });
+    expect(report.failures).toEqual([
+      {
+        url: "https://acme.example/changelog",
+        sourceId: "acme-log",
+        error: "blocked",
+        detail: "redirected off the allowlist (not_on_allowlist)",
+        redirectedTo: "https://moved.example/changelog",
+      },
+    ]);
+    const results = requests[1].messages[2].content;
+    expect(results[1]).toMatchObject({ type: "tool_result", isError: false });
+    const text = results[1].type === "tool_result" ? results[1].content : "";
+    expect(text).toContain("new");
+    expect(text).not.toContain("old");
+    expect(text).toContain("1 feed item dated outside the window was left out");
   });
 
   it("fetches an address once, even when asked twice", async () => {
