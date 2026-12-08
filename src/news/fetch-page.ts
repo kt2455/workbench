@@ -15,12 +15,14 @@ import { checkFetch, SOURCES, type Source } from "./sources";
 
 export type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
 
-/** The most characters of one page the model sees. A ceiling on context, and so on cost. */
+/** The most characters of one page the model sees (feeds: MAX_FEED_CHARS). A ceiling on context, and so on cost. */
 export const MAX_PAGE_CHARS = 30_000;
 /**
  * The ceiling for a feed, after it is trimmed to the window. Higher than for a
  * page because a busy feed (the Cloudflare changelog, for one) holds more than
  * 30,000 characters in a single week. Kyle agreed to the extra cost on 2026-12-08.
+ * The research loop sees the whole feed and keeps it in context for its later
+ * turns, so loop spend rises too; its spend check counts the added text.
  */
 export const MAX_FEED_CHARS = 90_000;
 /** The most bytes read from one response, before conversion to text. */
@@ -228,7 +230,9 @@ export function toText(markup: string, base: string): string {
         return target ? `${label} [${target}]` : label;
       })
       .replace(/<link\b[^>]*?\bhref\s*=\s*["']([^"']+)["'][^>]*\/?>/gi, (_m, href: string) => ` ${absolute(href)} `)
-      .replace(/<\/(p|div|li|h[1-6]|tr|item|entry|title|br|section|article|pubdate|updated|published)\s*>|<br\s*\/?>/gi, "\n")
+      // A blank line after each feed item, so a long feed can be split between items.
+      .replace(/<\/(item|entry)\s*>/gi, "\n\n")
+      .replace(/<\/(p|div|li|h[1-6]|tr|title|br|section|article|pubdate|updated|published)\s*>|<br\s*\/?>/gi, "\n")
       .replace(/<[^>]+>/g, " ");
 
   // Feeds often carry HTML inside CDATA or as escaped text: strip, decode, strip again.

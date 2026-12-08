@@ -182,9 +182,10 @@ describe("long feeds", () => {
     // About 77,000 characters of feed: more than one page, less than the feed ceiling.
     expect(punditCalls.length).toBe(3);
     for (const r of punditCalls) expect(r.user.length).toBeLessThan(MAX_PAGE_CHARS + 5000);
-    // Every item reached extraction once: nothing lost at the joins.
+    // Every item reached extraction once, whole: its title, date and text in the same part.
     for (let i = 0; i < 50; i += 1) {
-      expect(punditCalls.filter((r) => r.user.includes(`Pundit note ${i}\n`)).length, `item ${i}`).toBe(1);
+      const whole = `Pundit note ${i}\n2026-11-30\n${"z".repeat(1500)}`;
+      expect(punditCalls.filter((r) => r.user.includes(whole)).length, `item ${i}`).toBe(1);
     }
     expect(run.extractionGaps).toEqual([]);
   });
@@ -210,6 +211,17 @@ describe("long feeds", () => {
     ]);
     expect(run.agent.spentUsd).toBeCloseTo(0.008);
     expect(run.totalSpentUsd).toBeLessThanOrEqual(0.019);
+  });
+
+  it("prefers a blank line, between items, to a line break inside one", () => {
+    const item = (i: number) => `Title ${i}\n2026-12-01\n${"b".repeat(200)}`;
+    const text = Array.from({ length: 10 }, (_, i) => item(i)).join("\n\n");
+    const parts = splitForExtraction(text, 700);
+    for (const part of parts) {
+      expect(part.length).toBeLessThanOrEqual(700);
+      expect(part.startsWith("Title ")).toBe(true);
+    }
+    expect(parts.join("\n\n")).toBe(text);
   });
 
   it("splits at line breaks and keeps every character", () => {

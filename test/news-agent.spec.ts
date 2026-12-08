@@ -323,6 +323,7 @@ describe("trimming feeds to the window (trimFeed)", () => {
     if (result.ok) expect(result.text).toHaveLength(MAX_FEED_CHARS);
     // Without a window the same feed is not trimmed, so it keeps the page ceiling.
     const plain = await fetchPage("https://zed.example/feed", fakeWeb({ "https://zed.example/feed": page(feed, "application/rss+xml") }).fetcher, TEST_SOURCES);
+    expect(plain).toMatchObject({ ok: true, truncated: true });
     if (plain.ok) expect(plain.text).toHaveLength(MAX_PAGE_CHARS);
   });
 

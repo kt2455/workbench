@@ -10,8 +10,9 @@
  * scripts/news-brief.ts writes it to a file for Kyle to read.
  *
  * Spend: the loop gets the run's cap minus a reserve for extraction, and
- * extraction stops before any page that could pass the full cap. A page
- * skipped for that reason is listed, never silently dropped.
+ * extraction stops before any page, or part of a long page, that could pass
+ * the full cap. Anything skipped for that reason is listed, never silently
+ * dropped.
  */
 
 import type { AgentTurnCaller, ToolCaller } from "../provider";
@@ -22,18 +23,23 @@ import type { AgentSettings } from "./settings";
 import { SOURCES, type Source, type SourceGroup } from "./sources";
 
 /**
- * Splits a page into parts of at most `limit` characters, at line breaks where
- * it can, so each extraction call sees no more than a normal page. A long feed
- * becomes several parts, each with its own claim limit and checks.
+ * Splits a page into parts of at most `limit` characters, so each extraction
+ * call sees no more than a normal page. A long feed becomes several parts, each
+ * with its own claim limit and checks.
+ *
+ * It cuts at a blank line where it can: fetchPage puts one after every feed
+ * item, so an item's title and date stay with its text. Failing that, at a
+ * line break, and only as a last resort mid-line.
  */
 export function splitForExtraction(text: string, limit: number = MAX_PAGE_CHARS): string[] {
   const parts: string[] = [];
   let rest = text;
   while (rest.length > limit) {
-    const cut = rest.lastIndexOf("\n", limit);
-    const at = cut > limit / 2 ? cut : limit;
+    const blank = rest.lastIndexOf("\n\n", limit - 2);
+    const line = rest.lastIndexOf("\n", limit);
+    const at = blank > limit / 2 ? blank : line > limit / 2 ? line : limit;
     parts.push(rest.slice(0, at));
-    rest = rest.slice(at).replace(/^\n/, "");
+    rest = rest.slice(at).replace(/^\n+/, "");
   }
   if (rest.length > 0 || parts.length === 0) parts.push(rest);
   return parts;
