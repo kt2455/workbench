@@ -190,6 +190,8 @@ export async function runAgent(options: RunOptions): Promise<RunReport> {
   /** Addresses already fetched or being fetched, so two calls in one turn never fetch the same page twice. */
   const claimed = new Set<string>();
   let addedChars = 0;
+  /** Prompt tokens expected to come from the cache on the next call: none until a call has read from it. */
+  let cachedTokens = 0;
 
   async function runTool(call: Extract<AgentBlock, { type: "tool_call" }>): Promise<AgentBlock> {
     const decision = preToolUse(call, state, sources);
@@ -244,11 +246,19 @@ export async function runAgent(options: RunOptions): Promise<RunReport> {
       report.outcome = "stopped_at_call_cap";
       break;
     }
-    // Price the whole prompt at the dearer of plain input and a cache write:
-    // with caching on, any part not read from the cache is billed as a write.
+    // The part of the prompt the provider reported as cached on the last call
+    // is priced as a cache read, but only once the cache has shown it works (the
+    // last call read from it). Everything else (the last reply, the new tool
+    // results, or the whole prompt when the cache is not in use) is priced at
+    // the dearer of plain input and a cache write. Kyle chose this on 2026-12-08:
+    // pricing it all at full price stopped run 3 after two calls. If the cache
+    // misses when it was expected to hit, a run can pass its cap by the
+    // difference; the provider's monthly cap still holds.
     const promptPrice = Math.max(settings.loopPrices.input, settings.loopPrices.cacheWrite);
+    const freshTokens = Math.max(0, lastPromptTokens - cachedTokens) + roughTokens(addedChars);
     const worstNext =
-      ((lastPromptTokens + roughTokens(addedChars)) * promptPrice +
+      (cachedTokens * settings.loopPrices.cacheRead +
+        freshTokens * promptPrice +
         settings.maxOutputTokens * settings.loopPrices.output) /
       1_000_000;
     if (report.spentUsd + worstNext > settings.runSpendCapUsd) {
@@ -279,6 +289,7 @@ export async function runAgent(options: RunOptions): Promise<RunReport> {
     report.modelCalls += 1;
     report.spentUsd += turnCostUsd(turn.usage, settings.loopPrices);
     lastPromptTokens = turn.usage.inputTokens + turn.usage.cacheReadTokens + turn.usage.cacheWriteTokens + turn.usage.outputTokens;
+    cachedTokens = turn.usage.cacheReadTokens > 0 ? turn.usage.cacheReadTokens + turn.usage.cacheWriteTokens : 0;
     addedChars = 0;
     messages.push(turn.message);
 
