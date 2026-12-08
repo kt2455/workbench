@@ -51,7 +51,9 @@ export function splitForExtraction(text: string, limit: number = MAX_PAGE_CHARS)
   // off, so every pass moves forward. Parts never pass the limit, so the
   // worst case below still holds.
   while (rest.length > limit) {
-    const itemCut = rest.lastIndexOf(end, limit - end.length);
+    // The cut goes just before the marker's closing line break, so a marker may
+    // end one character past the limit.
+    const itemCut = rest.lastIndexOf(end, limit - end.length + 1);
     const blank = rest.lastIndexOf("\n\n", limit - 2);
     const line = rest.lastIndexOf("\n", limit);
     const at =
@@ -59,13 +61,20 @@ export function splitForExtraction(text: string, limit: number = MAX_PAGE_CHARS)
     parts.push(rest.slice(0, at));
     const betweenItems = itemCut > limit / 2;
     let carried = "";
-    if (!betweenItems) {
+    // A cut just before a marker is also between items: nothing to carry.
+    const markerNext = rest.slice(at).replace(/^\n+/, "").startsWith(ITEM_END);
+    if (!betweenItems && !markerNext) {
+      // With no marker before the cut (the first item), the search starts at
+      // the top of the feed, so the header may hold the feed's own title and
+      // date. That is usually close to the newest item's date.
       const lastEnd = rest.lastIndexOf(end, at - 1);
       const itemStart = lastEnd < 0 ? 0 : lastEnd + end.length;
       const header = itemHeader(rest.slice(itemStart, at), Math.min(300, Math.floor(limit / 4)));
       if (header) carried = `${header}\n${CONTINUED}\n`;
     }
     rest = rest.slice(at).replace(/^\n+/, "");
+    // A marker left at the start belongs to the item that just ended.
+    if (markerNext) rest = rest.slice(ITEM_END.length).replace(/^\n+/, "");
     if (carried && carried.length < at / 2) rest = carried + rest;
   }
   if (rest.length > 0 || parts.length === 0) parts.push(rest);

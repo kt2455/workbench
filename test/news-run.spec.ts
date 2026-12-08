@@ -240,7 +240,18 @@ describe("long feeds", () => {
       expect(part.startsWith("Title ")).toBe(true);
       expect(part).not.toContain(CONTINUED);
     }
-    expect(parts.join("\n").replace(/\n+/g, "\n")).toBe(text.replace(/\n+/g, "\n"));
+    expect(parts.join("\n\n")).toBe(text);
+  });
+
+  it("finds an item end that sits right at the limit, at every limit", () => {
+    const item = (i: number) => `Title ${i}\n2026-12-01\n${"b".repeat(200)}`;
+    const text = Array.from({ length: 10 }, (_, i) => item(i)).join(SEP);
+    for (let limit = 300; limit < 1200; limit += 1) {
+      for (const part of splitForExtraction(text, limit)) {
+        expect(part.startsWith("Title "), `limit ${limit}`).toBe(true);
+        expect(part, `limit ${limit}`).not.toContain(CONTINUED);
+      }
+    }
   });
 
   /** A part without the lines carried over from the item it continues. */

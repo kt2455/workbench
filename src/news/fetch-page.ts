@@ -197,7 +197,7 @@ async function readCapped(response: Response, limit: number): Promise<string> {
   return new TextDecoder().decode(all);
 }
 
-/** The line fetchPage puts after every feed item. */
+/** The line toText puts after every closing </item> or </entry> tag. */
 export const ITEM_END = "[end of item]";
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", "#39": "'" };

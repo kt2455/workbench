@@ -10,7 +10,7 @@ import {
   turnCostUsd,
 } from "../src/news/agent";
 import { normaliseDates } from "../src/news/dates";
-import { fetchPage, MAX_FEED_CHARS, MAX_PAGE_CHARS, toText, trimFeed, type Fetcher } from "../src/news/fetch-page";
+import { fetchPage, ITEM_END, MAX_FEED_CHARS, MAX_PAGE_CHARS, toText, trimFeed, type Fetcher } from "../src/news/fetch-page";
 import type { AgentSettings } from "../src/news/settings";
 import { checkFetch, SOURCES, type Source } from "../src/news/sources";
 import {
@@ -194,6 +194,8 @@ describe("fetchPage", () => {
     expect(text).toContain("Big news");
     expect(text).toContain("Second item");
     expect(text).not.toContain("<");
+    // Each item ends with the marker the extraction splitter relies on.
+    expect(text.split(ITEM_END)).toHaveLength(3);
   });
 
   it("keeps the machine-readable date of a time element", () => {
