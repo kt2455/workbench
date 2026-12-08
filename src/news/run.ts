@@ -17,7 +17,15 @@
 
 import type { AgentTurnCaller, ToolCaller } from "../provider";
 import { runAgent, type RunReport } from "./agent";
-import { CLAIMS_PROMPT, extractClaims, isIsoDate, MAX_OUTPUT_TOKENS as EXTRACT_MAX_OUTPUT_TOKENS, type Claim, type RejectReason } from "./claims";
+import {
+  CLAIMS_PROMPT,
+  extractClaims,
+  isIsoDate,
+  MAX_OUTPUT_TOKENS as EXTRACT_MAX_OUTPUT_TOKENS,
+  type Claim,
+  type Rejected,
+  type RejectReason,
+} from "./claims";
 import { MAX_PAGE_CHARS, type Fetcher } from "./fetch-page";
 import type { AgentSettings } from "./settings";
 import { SOURCES, type Source, type SourceGroup } from "./sources";
@@ -90,6 +98,30 @@ export interface BriefClaim extends Claim {
   /** "announced" for changelogs and company blogs, "commentary" for the rest (CCA-22). */
   label: "announced" | "commentary";
   window: WindowPlace;
+  /** Where the claim came from in `pages`: the page's position and the part's, both from 0. */
+  page: number;
+  part: number;
+}
+
+/**
+ * One page as the extractor saw it, kept so a run can be checked by hand:
+ * why a claim has no date, or why it was set aside. Page text is public news
+ * from allowlisted sources. It goes only into the results file, which the job
+ * keeps in the private news-brief repository, never into the printed summary.
+ */
+export interface BriefPage {
+  url: string;
+  sourceId: string;
+  /** The fetch cut the page at its length limit. */
+  truncated: boolean;
+  parts: Array<{
+    text: string;
+    /** Why extraction of this part failed or was skipped, if it was. */
+    gap: string | null;
+    claims: number;
+    /** What the checks set aside from this part, with what the model wrote. */
+    rejected: Rejected[];
+  }>;
 }
 
 export interface BriefRun {
@@ -102,6 +134,8 @@ export interface BriefRun {
   extractionGaps: Array<{ url: string; sourceId: string; reason: string }>;
   /** Sources with no page read at all this run: the brief's coverage-gaps line. */
   sourcesNotRead: string[];
+  /** Every page read, split into the parts extraction saw. */
+  pages: BriefPage[];
   extractSpentUsd: number;
   totalSpentUsd: number;
 }
@@ -145,23 +179,40 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
   const rejectedByReason: BriefRun["rejectedByReason"] = {};
   const extractionGaps: BriefRun["extractionGaps"] = [];
 
-  for (const page of report.pages) {
+  const briefPages: BriefPage[] = [];
+
+  for (const [pageIndex, page] of report.pages.entries()) {
     const source = byId.get(page.sourceId);
     const label = labelFor(source?.group ?? "commentary");
-    for (const part of splitForExtraction(page.text)) {
+    const kept: BriefPage = { url: page.url, sourceId: page.sourceId, truncated: page.truncated, parts: [] };
+    briefPages.push(kept);
+    for (const [partIndex, part] of splitForExtraction(page.text).entries()) {
+      const record: BriefPage["parts"][number] = { text: part, gap: null, claims: 0, rejected: [] };
+      kept.parts.push(record);
       if (report.spentUsd + extractSpent + worstPage > settings.runSpendCapUsd) {
         extractionGaps.push({ url: page.url, sourceId: page.sourceId, reason: "skipped_at_spend_cap" });
+        record.gap = "skipped_at_spend_cap";
         continue;
       }
       const result = await extractClaims({ url: page.url, text: part }, { model: settings.extractModel, caller: options.toolCaller });
       extractSpent += (result.inputTokens * prices.input + result.outputTokens * prices.output) / 1_000_000;
       if (!result.ok) {
         extractionGaps.push({ url: page.url, sourceId: page.sourceId, reason: result.reason });
+        record.gap = result.reason;
         continue;
       }
       for (const claim of result.claims) {
-        claims.push({ ...claim, source_id: page.sourceId, label, window: placeInWindow(claim.published_date, window) });
+        claims.push({
+          ...claim,
+          source_id: page.sourceId,
+          label,
+          window: placeInWindow(claim.published_date, window),
+          page: pageIndex,
+          part: partIndex,
+        });
       }
+      record.claims = result.claims.length;
+      record.rejected = result.rejected;
       for (const rejected of result.rejected) rejectedByReason[rejected.reason] = (rejectedByReason[rejected.reason] ?? 0) + 1;
     }
   }
@@ -176,6 +227,7 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
     rejectedByReason,
     extractionGaps,
     sourcesNotRead: sources.filter((s) => !read.has(s.id)).map((s) => s.id),
+    pages: briefPages,
     extractSpentUsd: round(extractSpent),
     totalSpentUsd: round(spentUsd + extractSpent),
   };
