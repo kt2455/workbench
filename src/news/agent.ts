@@ -257,7 +257,9 @@ export async function runAgent(options: RunOptions): Promise<RunReport> {
     const promptPrice = Math.max(settings.loopPrices.input, settings.loopPrices.cacheWrite);
     const freshTokens = Math.max(0, lastPromptTokens - cachedTokens) + roughTokens(addedChars);
     const worstNext =
-      (cachedTokens * settings.loopPrices.cacheRead + freshTokens * promptPrice + settings.maxOutputTokens * settings.loopPrices.output) /
+      (cachedTokens * settings.loopPrices.cacheRead +
+        freshTokens * promptPrice +
+        settings.maxOutputTokens * settings.loopPrices.output) /
       1_000_000;
     if (report.spentUsd + worstNext > settings.runSpendCapUsd) {
       report.outcome = "stopped_at_spend_cap";

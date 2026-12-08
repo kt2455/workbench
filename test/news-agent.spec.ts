@@ -612,6 +612,29 @@ describe("runAgent: the loop", () => {
     expect(report.spentUsd).toBeLessThanOrEqual(0.3);
   });
 
+  it("goes back to full price after a cache miss", async () => {
+    const { fetcher } = web();
+    const hit = { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 1000, cacheReadTokens: 200_000 };
+    const miss = { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 201_000, cacheReadTokens: 0 };
+    let calls = 0;
+    const caller = async (): Promise<AgentTurnResult> => {
+      calls += 1;
+      return {
+        ok: true,
+        stopReason: "tool_use",
+        message: { role: "assistant", content: [call(`x${calls}`, "https://acme.example/changelog")] },
+        usage: calls === 2 ? miss : hit,
+      };
+    };
+    // Call 1 hits ($0.0225), call 2 misses ($0.5025). Priced at the read rate, call 3
+    // would look like $0.02 and fit under $0.55; priced at full price it is about $0.50
+    // and does not, so the run stops after call 2.
+    const settings = { ...SETTINGS, runSpendCapUsd: 0.55, maxOutputTokens: 1 };
+    const report = await runAgent({ caller, settings, window: WINDOW, fetcher, sources: TEST_SOURCES, retryDelayMs: 0 });
+    expect(report.outcome).toBe("stopped_at_spend_cap");
+    expect(report.modelCalls).toBe(2);
+  });
+
   it("still stops when even the cached estimate would pass the cap", async () => {
     const { fetcher } = web();
     const cached = { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 1000, cacheReadTokens: 200_000 };
