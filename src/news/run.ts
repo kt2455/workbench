@@ -29,20 +29,50 @@ import { SOURCES, type Source, type SourceGroup } from "./sources";
  *
  * It cuts at a blank line where it can: fetchPage puts one after every feed
  * item, so an item's title and date stay with its text. Failing that, at a
- * line break, and only as a last resort mid-line.
+ * line break, and only as a last resort mid-line. When a cut falls inside an
+ * item, the next part starts with that item's title and date, followed by the
+ * CONTINUED marker, so its claims can still be dated.
  */
 export function splitForExtraction(text: string, limit: number = MAX_PAGE_CHARS): string[] {
   const parts: string[] = [];
   let rest = text;
+  // A header is carried only when it is much shorter than the text just cut
+  // off, so every pass moves forward. Parts never pass the limit, so the
+  // worst case below still holds.
   while (rest.length > limit) {
     const blank = rest.lastIndexOf("\n\n", limit - 2);
     const line = rest.lastIndexOf("\n", limit);
     const at = blank > limit / 2 ? blank : line > limit / 2 ? line : limit;
     parts.push(rest.slice(0, at));
+    // A cut inside an item (one long post or release) would leave the next
+    // part with no title or date, so its claims come out undated. Carry the
+    // item's first lines over, marked, so the extractor can still date them.
+    const midItem = at !== blank;
+    const itemStart = rest.lastIndexOf("\n\n", at - 1);
+    const header = midItem ? itemHeader(rest.slice(itemStart < 0 ? 0 : itemStart + 2, at), Math.min(300, Math.floor(limit / 4))) : "";
+    const carried = header ? `${header}\n${CONTINUED}\n` : "";
     rest = rest.slice(at).replace(/^\n+/, "");
+    if (carried && carried.length < at / 2) rest = carried + rest;
   }
   if (rest.length > 0 || parts.length === 0) parts.push(rest);
   return parts;
+}
+
+/** Marks text carried over from the item a part continues. */
+export const CONTINUED = "(continued from the item above)";
+
+/**
+ * What a continuing part needs from the start of its item: the first line (in
+ * a feed, the title) and the first line in the item's opening 15 that holds a
+ * date. Page text reaches this after the date hook, so dates read YYYY-MM-DD.
+ * At most `max` characters.
+ */
+function itemHeader(item: string, max: number): string {
+  const lines = item.split("\n").filter((l) => l.trim() !== "" && l !== CONTINUED);
+  if (lines.length === 0) return "";
+  const dated = lines.slice(1, 15).find((l) => /\b\d{4}-\d{2}-\d{2}\b/.test(l));
+  const header = dated ? `${lines[0].slice(0, 200)}\n${dated.slice(0, 200)}` : lines[0];
+  return header.slice(0, max);
 }
 
 /**

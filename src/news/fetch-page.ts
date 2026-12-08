@@ -225,6 +225,8 @@ export function toText(markup: string, base: string): string {
     s
       .replace(/<(script|style|noscript|svg|template|iframe)\b[\s\S]*?<\/\1\s*>/gi, " ")
       .replace(/<!--[\s\S]*?-->/g, " ")
+      // Keep machine-readable dates (GitHub shows "3 days ago" and puts the date in an attribute).
+      .replace(/<(time|relative-time)\b[^>]*?\sdatetime\s*=\s*["']([^"']+)["'][^>]*>/gi, (_m, _tag: string, when: string) => ` ${when.slice(0, 40)} `)
       .replace(/<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a\s*>/gi, (_m, href: string, label: string) => {
         const target = absolute(href);
         return target ? `${label} [${target}]` : label;

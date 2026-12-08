@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MAX_FEED_CHARS, MAX_PAGE_CHARS, type Fetcher } from "../src/news/fetch-page";
-import { lastWeek, parseWindow, placeInWindow, runBrief, splitForExtraction, summarise } from "../src/news/run";
+import { CONTINUED, lastWeek, parseWindow, placeInWindow, runBrief, splitForExtraction, summarise } from "../src/news/run";
 import type { AgentSettings } from "../src/news/settings";
 import type { Source } from "../src/news/sources";
 import type { AgentTurnRequest, AgentTurnResult, ToolRequest, ToolResult } from "../src/provider";
@@ -224,18 +224,53 @@ describe("long feeds", () => {
     expect(parts.join("\n\n")).toBe(text);
   });
 
-  it("splits at line breaks and keeps every character", () => {
+  /** A part without the lines carried over from the item it continues. */
+  const own = (part: string) => {
+    const at = part.indexOf(`\n${CONTINUED}\n`);
+    return at < 0 ? part : part.slice(at + CONTINUED.length + 2);
+  };
+
+  it("splits at line breaks and loses nothing", () => {
     expect(splitForExtraction("short")).toEqual(["short"]);
     expect(splitForExtraction("")).toEqual([""]);
     const lines = Array.from({ length: 30 }, (_, i) => `line ${i} ${"q".repeat(90)}`);
     const parts = splitForExtraction(lines.join("\n"), 1000);
     for (const part of parts) expect(part.length).toBeLessThanOrEqual(1000);
-    expect(parts.join("\n")).toBe(lines.join("\n"));
+    expect(parts.map(own).join("\n")).toBe(lines.join("\n"));
   });
 
-  it("hard-splits a single line longer than the limit", () => {
+  it("carries a long item's title and date into the parts that continue it", () => {
+    const post = `A long post\nhttps://pundit.example/long\n2026-12-02\n${Array.from({ length: 40 }, (_, i) => `paragraph ${i} ${"p".repeat(80)}`).join("\n")}`;
+    const parts = splitForExtraction(`Short item\n2026-12-01\nhello\n\n${post}`, 1000);
+    expect(parts.length).toBeGreaterThan(2);
+    for (const part of parts.slice(2)) {
+      expect(part.startsWith(`A long post\n2026-12-02\n${CONTINUED}\n`)).toBe(true);
+    }
+    // A cut between items carries nothing over.
+    const between = splitForExtraction(`${"a".repeat(600)}\n\n${"b".repeat(600)}`, 1000);
+    expect(between).toEqual(["a".repeat(600), "b".repeat(600)]);
+  });
+
+  it("finds the date line even when it is not among the first three lines", () => {
+    // Laid out like a Substack item: title, description lines, then the date.
+    const item = `Field notes on agents\nA short summary\nof the post\nby its author\nhttps://pundit.example/p/notes\n2026-12-06\n${Array.from({ length: 40 }, (_, i) => `para ${i} ${"r".repeat(80)}`).join("\n")}`;
+    const parts = splitForExtraction(item, 1000);
+    expect(parts.length).toBeGreaterThan(1);
+    for (const part of parts.slice(1)) expect(part.startsWith(`Field notes on agents\n2026-12-06\n${CONTINUED}\n`)).toBe(true);
+  });
+
+  it("hard-splits a single line longer than the limit, and still finishes", () => {
     const parts = splitForExtraction("x".repeat(2500), 1000);
-    expect(parts.map((p) => p.length)).toEqual([1000, 1000, 500]);
+    for (const part of parts) expect(part.length).toBeLessThanOrEqual(1000);
+    expect(parts.map(own).join("")).toBe("x".repeat(2500));
+    // Small limits still finish despite the carried lines.
+    for (const limit of [200, 120, 100, 40]) {
+      const text = `Title\n2026-12-01\n${"y\n".repeat(400)}`;
+      const small = splitForExtraction(text, limit);
+      for (const part of small) expect(part.length, `limit ${limit}`).toBeLessThanOrEqual(limit);
+      const squash = (t: string) => t.replace(/\n+/g, "\n").replace(/\n$/, "");
+      expect(squash(small.map(own).join("\n")), `limit ${limit}`).toBe(squash(text));
+    }
   });
 
   it("has a feed ceiling above the page ceiling", () => {
