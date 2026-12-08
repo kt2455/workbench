@@ -116,6 +116,21 @@ describe("runBrief", () => {
     expect(run.extractionGaps).toEqual([]);
   });
 
+  it("keeps each page as extraction saw it, so a run can be checked by hand", async () => {
+    const extract = extractModel({ Notes: { ok: false, reason: "no_tool_call", inputTokens: 1000, outputTokens: 50 } });
+    const run = await runBrief({ turnCaller: loopModel().caller, toolCaller: extract.caller, settings: SETTINGS, window: WINDOW, fetcher: web, sources: SOURCES });
+    expect(run.pages.map((p) => [p.sourceId, p.url, p.truncated, p.parts.length])).toEqual([
+      ["acme-log", "https://acme.example/changelog", false, 1],
+      ["pundit", "https://pundit.example/feed", false, 1],
+    ]);
+    const [acme, pundit] = run.pages;
+    expect(acme.parts[0]).toMatchObject({ text: ACME, gap: null, claims: 2 });
+    expect(acme.parts[0].rejected).toEqual([expect.objectContaining({ reason: "excerpt_not_in_source" })]);
+    expect(pundit.parts[0]).toMatchObject({ text: PUNDIT, gap: "no_tool_call", claims: 0, rejected: [] });
+    // Each claim points back at its page and part.
+    for (const claim of run.claims) expect(run.pages[claim.page].parts[claim.part].text).toContain(claim.excerpt);
+  });
+
   it("adds up the loop and extraction spend", async () => {
     const run = await runBrief({ turnCaller: loopModel().caller, toolCaller: extractModel().caller, settings: SETTINGS, window: WINDOW, fetcher: web, sources: SOURCES });
     // Loop: 2 × (3000 × $2 + 200 × $10) per million = $0.016. Extraction: (3000 × $0.1 + 400 × $0.5) per million = $0.0005.
@@ -153,6 +168,7 @@ describe("runBrief", () => {
     });
     expect(extract.requests).toHaveLength(0);
     expect(run.extractionGaps.map((g) => g.reason)).toEqual(["skipped_at_spend_cap", "skipped_at_spend_cap"]);
+    expect(run.pages.flatMap((p) => p.parts.map((x) => x.gap))).toEqual(["skipped_at_spend_cap", "skipped_at_spend_cap"]);
     expect(run.agent.modelCalls).toBe(2);
     expect(run.totalSpentUsd).toBeLessThanOrEqual(0.018);
   });

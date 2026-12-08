@@ -1,6 +1,8 @@
 node_modules/
 .wrangler/
 dist/
+# News brief results hold full page text: they belong in the private repo's job results only.
+brief-output/
 
 # Local secrets. Never commit these.
 .dev.vars

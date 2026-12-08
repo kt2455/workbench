@@ -6,7 +6,9 @@
  * Reads the API key from the NEWS_AGENT_API_KEY environment variable, which
  * the job fills from a GitHub secret that Kyle entered. The key is never
  * printed. Writes the full results to OUT_DIR/run.json and prints a summary
- * with numbers only.
+ * with numbers only. The results file includes the text of every page read
+ * (public news from allowlisted sources), so it must stay in the private
+ * repository's job results and never be printed or committed here.
  *
  * Optional: WINDOW_FROM and WINDOW_TO (YYYY-MM-DD) to cover other days than
  * the last seven.
