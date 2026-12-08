@@ -15,8 +15,16 @@ import { checkFetch, SOURCES, type Source } from "./sources";
 
 export type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
 
-/** The most characters of one page the model sees. A ceiling on context, and so on cost. */
+/** The most characters of one page the model sees (feeds: MAX_FEED_CHARS). A ceiling on context, and so on cost. */
 export const MAX_PAGE_CHARS = 30_000;
+/**
+ * The ceiling for a feed, after it is trimmed to the window. Higher than for a
+ * page because a busy feed (the Cloudflare changelog, for one) holds more than
+ * 30,000 characters in a single week. Kyle agreed to the extra cost on 2026-12-08.
+ * The research loop sees the whole feed and keeps it in context for its later
+ * turns, so loop spend rises too; its spend check counts the added text.
+ */
+export const MAX_FEED_CHARS = 90_000;
 /** The most bytes read from one response, before conversion to text. */
 const MAX_BODY_BYTES = 3_000_000;
 const MAX_REDIRECTS = 3;
@@ -103,14 +111,17 @@ export async function fetchPage(
     // Feeds list newest first and often run back months. Dropping the items dated
     // outside the window before the length cap means the cap cuts old news, not
     // the week we want.
-    const trimmed = window && /rss|atom|application\/xml|text\/xml/.test(type) ? trimFeed(raw, window) : { markup: raw, dropped: 0 };
+    // Only a feed trimmed to the window gets the higher ceiling.
+    const isFeed = window !== undefined && /rss|atom|application\/xml|text\/xml/.test(type);
+    const trimmed = isFeed ? trimFeed(raw, window) : { markup: raw, dropped: 0 };
     const readable = /html|xml/.test(type) ? toText(trimmed.markup, check.url) : trimmed.markup;
-    const truncated = readable.length > MAX_PAGE_CHARS;
+    const limit = isFeed ? MAX_FEED_CHARS : MAX_PAGE_CHARS;
+    const truncated = readable.length > limit;
     return {
       ok: true,
       url: check.url,
       source: check.source,
-      text: truncated ? readable.slice(0, MAX_PAGE_CHARS) : readable,
+      text: truncated ? readable.slice(0, limit) : readable,
       truncated,
       itemsOutsideWindow: trimmed.dropped,
     };
@@ -219,7 +230,9 @@ export function toText(markup: string, base: string): string {
         return target ? `${label} [${target}]` : label;
       })
       .replace(/<link\b[^>]*?\bhref\s*=\s*["']([^"']+)["'][^>]*\/?>/gi, (_m, href: string) => ` ${absolute(href)} `)
-      .replace(/<\/(p|div|li|h[1-6]|tr|item|entry|title|br|section|article|pubdate|updated|published)\s*>|<br\s*\/?>/gi, "\n")
+      // A blank line after each feed item, so a long feed can be split between items.
+      .replace(/<\/(item|entry)\s*>/gi, "\n\n")
+      .replace(/<\/(p|div|li|h[1-6]|tr|title|br|section|article|pubdate|updated|published)\s*>|<br\s*\/?>/gi, "\n")
       .replace(/<[^>]+>/g, " ");
 
   // Feeds often carry HTML inside CDATA or as escaped text: strip, decode, strip again.

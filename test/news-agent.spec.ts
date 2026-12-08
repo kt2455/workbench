@@ -10,7 +10,7 @@ import {
   turnCostUsd,
 } from "../src/news/agent";
 import { normaliseDates } from "../src/news/dates";
-import { fetchPage, MAX_PAGE_CHARS, toText, trimFeed, type Fetcher } from "../src/news/fetch-page";
+import { fetchPage, MAX_FEED_CHARS, MAX_PAGE_CHARS, toText, trimFeed, type Fetcher } from "../src/news/fetch-page";
 import type { AgentSettings } from "../src/news/settings";
 import { checkFetch, SOURCES, type Source } from "../src/news/sources";
 import {
@@ -312,6 +312,19 @@ describe("trimming feeds to the window (trimFeed)", () => {
     const result = await fetchPage("https://zed.example/feed", fetcher, TEST_SOURCES, WINDOW);
     expect(result).toMatchObject({ ok: true, truncated: false, itemsOutsideWindow: 30 });
     if (result.ok) expect(result.text).toContain("the week's news");
+  });
+
+  it("lets a trimmed feed run longer than a page, up to the feed ceiling", async () => {
+    const body = "w".repeat(MAX_FEED_CHARS + 500);
+    const feed = `<rss><item><title>t</title><pubDate>Tue, 01 Dec 2026 10:00:00 GMT</pubDate><description>${body}</description></item></rss>`;
+    const web = fakeWeb({ "https://zed.example/feed": page(feed, "application/rss+xml") });
+    const result = await fetchPage("https://zed.example/feed", web.fetcher, TEST_SOURCES, WINDOW);
+    expect(result).toMatchObject({ ok: true, truncated: true });
+    if (result.ok) expect(result.text).toHaveLength(MAX_FEED_CHARS);
+    // Without a window the same feed is not trimmed, so it keeps the page ceiling.
+    const plain = await fetchPage("https://zed.example/feed", fakeWeb({ "https://zed.example/feed": page(feed, "application/rss+xml") }).fetcher, TEST_SOURCES);
+    expect(plain).toMatchObject({ ok: true, truncated: true });
+    if (plain.ok) expect(plain.text).toHaveLength(MAX_PAGE_CHARS);
   });
 
   it("does not trim HTML pages or a fetch with no window", async () => {
