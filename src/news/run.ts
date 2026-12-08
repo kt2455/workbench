@@ -26,7 +26,7 @@ import {
   type Rejected,
   type RejectReason,
 } from "./claims";
-import { MAX_PAGE_CHARS, type Fetcher } from "./fetch-page";
+import { ITEM_END, MAX_PAGE_CHARS, type Fetcher } from "./fetch-page";
 import type { AgentSettings } from "./settings";
 import { SOURCES, type Source, type SourceGroup } from "./sources";
 
@@ -35,30 +35,36 @@ import { SOURCES, type Source, type SourceGroup } from "./sources";
  * call sees no more than a normal page. A long feed becomes several parts, each
  * with its own claim limit and checks.
  *
- * It cuts at a blank line where it can: fetchPage puts one after every feed
- * item, so an item's title and date stay with its text. Failing that, at a
- * line break, and only as a last resort mid-line. When a cut falls inside an
- * item, the next part starts with that item's title and date, followed by the
- * CONTINUED marker, so its claims can still be dated.
+ * It cuts just after an item where it can (fetchPage ends every feed item with
+ * the ITEM_END line). Failing that, at a blank line, then a line break, and
+ * only as a last resort mid-line. When a cut falls inside an item, the next
+ * part starts with that item's first line and its date line, followed by the
+ * CONTINUED marker, so its claims can still be dated. Run 6 showed why the
+ * marker is needed: posts and release notes have blank lines inside them, so
+ * a blank line alone does not mark the end of an item.
  */
 export function splitForExtraction(text: string, limit: number = MAX_PAGE_CHARS): string[] {
   const parts: string[] = [];
+  const end = `\n${ITEM_END}\n`;
   let rest = text;
   // A header is carried only when it is much shorter than the text just cut
   // off, so every pass moves forward. Parts never pass the limit, so the
   // worst case below still holds.
   while (rest.length > limit) {
+    const itemCut = rest.lastIndexOf(end, limit - end.length);
     const blank = rest.lastIndexOf("\n\n", limit - 2);
     const line = rest.lastIndexOf("\n", limit);
-    const at = blank > limit / 2 ? blank : line > limit / 2 ? line : limit;
+    const at =
+      itemCut > limit / 2 ? itemCut + end.length - 1 : blank > limit / 2 ? blank : line > limit / 2 ? line : limit;
     parts.push(rest.slice(0, at));
-    // A cut inside an item (one long post or release) would leave the next
-    // part with no title or date, so its claims come out undated. Carry the
-    // item's first lines over, marked, so the extractor can still date them.
-    const midItem = at !== blank;
-    const itemStart = rest.lastIndexOf("\n\n", at - 1);
-    const header = midItem ? itemHeader(rest.slice(itemStart < 0 ? 0 : itemStart + 2, at), Math.min(300, Math.floor(limit / 4))) : "";
-    const carried = header ? `${header}\n${CONTINUED}\n` : "";
+    const betweenItems = itemCut > limit / 2;
+    let carried = "";
+    if (!betweenItems) {
+      const lastEnd = rest.lastIndexOf(end, at - 1);
+      const itemStart = lastEnd < 0 ? 0 : lastEnd + end.length;
+      const header = itemHeader(rest.slice(itemStart, at), Math.min(300, Math.floor(limit / 4)));
+      if (header) carried = `${header}\n${CONTINUED}\n`;
+    }
     rest = rest.slice(at).replace(/^\n+/, "");
     if (carried && carried.length < at / 2) rest = carried + rest;
   }
@@ -71,14 +77,23 @@ export const CONTINUED = "(continued from the item above)";
 
 /**
  * What a continuing part needs from the start of its item: the first line (in
- * a feed, the title) and the first line in the item's opening 15 that holds a
- * date. Page text reaches this after the date hook, so dates read YYYY-MM-DD.
- * At most `max` characters.
+ * a feed, usually the title or the entry's id) and the first line within the
+ * item's opening 3,000 characters that holds a date. Page text reaches this
+ * after the date hook, so dates read YYYY-MM-DD. At most `max` characters.
  */
 function itemHeader(item: string, max: number): string {
-  const lines = item.split("\n").filter((l) => l.trim() !== "" && l !== CONTINUED);
+  const lines = item.split("\n").filter((l) => l.trim() !== "" && l !== CONTINUED && l !== ITEM_END);
   if (lines.length === 0) return "";
-  const dated = lines.slice(1, 15).find((l) => /\b\d{4}-\d{2}-\d{2}\b/.test(l));
+  let seen = 0;
+  let dated: string | undefined;
+  for (const l of lines.slice(1)) {
+    seen += l.length + 1;
+    if (seen > 3000) break;
+    if (/\b\d{4}-\d{2}-\d{2}\b/.test(l)) {
+      dated = l;
+      break;
+    }
+  }
   const header = dated ? `${lines[0].slice(0, 200)}\n${dated.slice(0, 200)}` : lines[0];
   return header.slice(0, max);
 }

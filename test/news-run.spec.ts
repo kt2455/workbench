@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_FEED_CHARS, MAX_PAGE_CHARS, type Fetcher } from "../src/news/fetch-page";
+import { ITEM_END, MAX_FEED_CHARS, MAX_PAGE_CHARS, type Fetcher } from "../src/news/fetch-page";
 import { CONTINUED, lastWeek, parseWindow, placeInWindow, runBrief, splitForExtraction, summarise } from "../src/news/run";
 import type { AgentSettings } from "../src/news/settings";
 import type { Source } from "../src/news/sources";
@@ -229,15 +229,18 @@ describe("long feeds", () => {
     expect(run.totalSpentUsd).toBeLessThanOrEqual(0.019);
   });
 
-  it("prefers a blank line, between items, to a line break inside one", () => {
+  const SEP = `\n\n${ITEM_END}\n\n`;
+
+  it("cuts just after an item where it can, and carries nothing over then", () => {
     const item = (i: number) => `Title ${i}\n2026-12-01\n${"b".repeat(200)}`;
-    const text = Array.from({ length: 10 }, (_, i) => item(i)).join("\n\n");
+    const text = Array.from({ length: 10 }, (_, i) => item(i)).join(SEP);
     const parts = splitForExtraction(text, 700);
     for (const part of parts) {
       expect(part.length).toBeLessThanOrEqual(700);
       expect(part.startsWith("Title ")).toBe(true);
+      expect(part).not.toContain(CONTINUED);
     }
-    expect(parts.join("\n\n")).toBe(text);
+    expect(parts.join("\n").replace(/\n+/g, "\n")).toBe(text.replace(/\n+/g, "\n"));
   });
 
   /** A part without the lines carried over from the item it continues. */
@@ -257,14 +260,24 @@ describe("long feeds", () => {
 
   it("carries a long item's title and date into the parts that continue it", () => {
     const post = `A long post\nhttps://pundit.example/long\n2026-12-02\n${Array.from({ length: 40 }, (_, i) => `paragraph ${i} ${"p".repeat(80)}`).join("\n")}`;
-    const parts = splitForExtraction(`Short item\n2026-12-01\nhello\n\n${post}`, 1000);
+    const parts = splitForExtraction(`Short item\n2026-12-01\nhello${SEP}${post}`, 1000);
     expect(parts.length).toBeGreaterThan(2);
     for (const part of parts.slice(2)) {
       expect(part.startsWith(`A long post\n2026-12-02\n${CONTINUED}\n`)).toBe(true);
     }
-    // A cut between items carries nothing over.
-    const between = splitForExtraction(`${"a".repeat(600)}\n\n${"b".repeat(600)}`, 1000);
-    expect(between).toEqual(["a".repeat(600), "b".repeat(600)]);
+  });
+
+  it("still carries the header when the cut falls at a blank line inside an item (run 6)", () => {
+    // Release notes and posts have blank lines between paragraphs. Run 6 cut
+    // at those, took them for item ends, and carried nothing: 82 undated claims.
+    const release = `tag:example,2008:Repository/1/v2.0\n2026-12-03\n\nv2.0\n\n${Array.from({ length: 40 }, (_, i) => `Fixed thing ${i} ${"f".repeat(80)}`).join("\n\n")}`;
+    const parts = splitForExtraction(`${release}${SEP}Next item\n2026-12-01\nshort`, 1000);
+    expect(parts.length).toBeGreaterThan(2);
+    const continuing = parts.slice(1).filter((p) => p.includes("Fixed thing"));
+    expect(continuing.length).toBeGreaterThan(0);
+    for (const part of continuing) {
+      expect(part.startsWith(`tag:example,2008:Repository/1/v2.0\n2026-12-03\n${CONTINUED}\n`), part.slice(0, 80)).toBe(true);
+    }
   });
 
   it("finds the date line even when it is not among the first three lines", () => {
