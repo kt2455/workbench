@@ -16,7 +16,7 @@
  * article linked from the feed without being able to wander off the site.
  *
  * The addresses were checked by web search on 2026-12-04. Four were changed on
- * 2026-12-08 after the first run: claude-code, gemini-api, latent-space and
+ * 2026-12-08 after the first two runs: claude-code, gemini-api, latent-space and
  * import-ai. A wrong one
  * shows up as a coverage gap, not as a silent miss.
  */
@@ -65,11 +65,9 @@ export const SOURCES: readonly Source[] = [
     id: "gemini-api",
     name: "Gemini API changelog",
     group: "changelog",
-    start: "https://ai.google.dev/gemini-api/docs/changelog",
-    // The first run was redirected off this address to somewhere unknown. The
-    // run report now records where a refused redirect points, so the next run
-    // will show the target and this entry can be fixed then.
-    allow: ["https://ai.google.dev/gemini-api/docs/changelog"],
+    // Moved: on 2026-12-08 the old ai.google.dev address redirected here.
+    start: "https://aistudio.google.com/docs/changelog",
+    allow: ["https://aistudio.google.com/docs/changelog"],
   },
   {
     id: "cloudflare-changelog",
