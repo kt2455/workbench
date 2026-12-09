@@ -21,7 +21,7 @@
  * and Haiku 5.5 accepts the forced tool call the verdict form needs.
  *
  * Kyle raised the run cap from $1.50 to $2.00 on 2026-12-09, with $0.50 of it
- * kept for the verifier (since split with the drafter, below). The loop's share is unchanged at $1.20.
+ * kept for the verifier (since split with the drafter, below). The loop's share stayed at $1.20 then.
  *
  * The drafter (src/news/draft.ts) writes the brief's front page from the
  * checked claims. It runs on Sonnet 5.5, like the loop: choosing what matters
