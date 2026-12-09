@@ -14,7 +14,7 @@ changes, a new card is written and numbered. Nobody scribbles on the old one.
 | `news-claims/v1.md` | The news brief agent's claim extractor (Phase 5, CCA-18). Fills in the `record_claims` tool for one source page. Draft: not yet run or scored. |
 | `news-agent/v1.md` | The news brief agent's research loop (Phase 5, CCA-12). Decides which allowlisted pages to open with `fetch_page`. Draft: not yet run. |
 | `news-draft/v1.md` | The news brief's front page (Phase 5, CCA-21's drafter). Picks top stories, marketing vs. reality and items to skim from checked claims only, replying in a fixed JSON shape. Frozen: used in run 9. |
-| `news-draft/v2.md` | v1 with each top story split into what happened, a "so what" and a writing prompt. **In use.** Draft: not yet run. |
+| `news-draft/v2.md` | v1 with each top story split into what happened, a "so what" and a writing prompt. **In use.** Kept: first used in run 10 (2026-12-09), and Kyle said it looks good. Frozen. |
 | `news-verify/v1.md` | The news brief agent's verifier (Phase 5, CCA-19). Fills in the `record_verdicts` tool for the in-window claims from one part of a page. Draft: not yet run or scored. |
 
 The version in use, and the kinds of tell it may report, are set in `src/prompt.ts`.

@@ -37,7 +37,14 @@ export interface ReaderResult {
   /** Its share of the run's page and call limits. */
   maxFetches: number;
   maxCalls: number;
+  /** The outcome the run counts. See noteSkipped. */
   outcome: RunOutcome;
+  /**
+   * True when the reader stopped at its budget after opening every one of its sources. It then counts as
+   * finished (Kyle's choice, 2026-12-09): nothing was missed, only its closing note, which is where it would
+   * flag a page that tried to give it instructions. The summary and the brief say so.
+   */
+  noteSkipped: boolean;
   modelCalls: number;
   spentUsd: number;
   pagesRead: number;
@@ -81,13 +88,16 @@ export async function runReaders(options: CoordinatorOptions): Promise<{ report:
       maxFetches,
       settings: { ...settings, runSpendCapUsd: budgetUsd, maxModelCalls: maxCalls },
     });
+    const opened = new Set(report.pages.map((p) => p.sourceId));
+    const noteSkipped = report.outcome === "stopped_at_spend_cap" && groupSources.every((s) => opened.has(s.id));
     const reader: ReaderResult = {
       name,
       sourceIds: groupSources.map((s) => s.id),
       budgetUsd,
       maxFetches,
       maxCalls,
-      outcome: report.outcome,
+      outcome: noteSkipped ? "finished" : report.outcome,
+      noteSkipped,
       modelCalls: report.modelCalls,
       spentUsd: report.spentUsd,
       pagesRead: report.pages.length,
@@ -131,12 +141,22 @@ export async function runReaders(options: CoordinatorOptions): Promise<{ report:
   }
 
   // Joined in a fixed order: the groups as listed, then the follow-up.
+  // The run's outcome is the worst any reader counted, so a reader that only skipped its closing note does not
+  // turn the job red.
   const reports = results.map((r) => r.report);
-  const outcome = reports.reduce<RunOutcome>(
-    (worst, r) => (OUTCOME_RANK.indexOf(r.outcome) < OUTCOME_RANK.indexOf(worst) ? r.outcome : worst),
+  const outcome = results.reduce<RunOutcome>(
+    (worst, r) => (OUTCOME_RANK.indexOf(r.reader.outcome) < OUTCOME_RANK.indexOf(worst) ? r.reader.outcome : worst),
     "finished",
   );
-  const notes = results.filter((r) => r.report.finalNote).map((r) => `[${r.reader.name}] ${r.report.finalNote}`);
+  const notes = results.flatMap((r) =>
+    r.report.finalNote
+      ? [`[${r.reader.name}] ${r.report.finalNote}`]
+      : r.reader.noteSkipped
+        ? [
+            `[${r.reader.name}] No closing note: this reader's budget ran out after it had opened all its sources, so it did not report on them or flag any page that tried to give it instructions.`,
+          ]
+        : [],
+  );
   const report: RunReport = {
     outcome,
     modelCalls: reports.reduce((sum, r) => sum + r.modelCalls, 0),

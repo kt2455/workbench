@@ -171,9 +171,35 @@ describe("the coordinator (CCA-21)", () => {
   it("reports the worst outcome any reader had", async () => {
     // $0.06 over 4 sources gives the company and commentary readers $0.01 each: too little for one call.
     const { report, readers } = await coordinate(readerModel(), { settings: { ...SETTINGS, runSpendCapUsd: 0.06 } });
-    expect(readers.find((r) => r.name === "company")?.outcome).toBe("stopped_at_spend_cap");
+    // It never opened its source, so this stop still counts.
+    expect(readers.find((r) => r.name === "company")).toMatchObject({ outcome: "stopped_at_spend_cap", noteSkipped: false });
     expect(report.outcome).toBe("stopped_at_spend_cap");
     expect(report.spentUsd).toBeLessThanOrEqual(0.06);
+  });
+
+  it("counts a reader that ran out of budget after opening all its sources as finished, and says it skipped its note", async () => {
+    // Zed's page is long, so after reading it the company reader's next call does not fit its $0.05.
+    const long: Fetcher = async (url) =>
+      url.startsWith("https://zed.example/")
+        ? new Response(`Zed news\n2026-11-30\n${"Long story. ".repeat(4000)}`, { headers: { "content-type": "text/plain" } })
+        : web(url, {});
+    const saved: ReaderResult[] = [];
+    const { report, readers } = await coordinate(readerModel(), {
+      fetcher: long,
+      settings: { ...SETTINGS, runSpendCapUsd: 0.2 },
+      onReader: (r, raw) => {
+        saved.push(r);
+        // The manifest keeps what really happened.
+        if (r.name === "company") expect(raw.outcome).toBe("stopped_at_spend_cap");
+      },
+    });
+    const company = readers.find((r) => r.name === "company");
+    expect(company).toMatchObject({ outcome: "finished", noteSkipped: true, pagesRead: 1, modelCalls: 1 });
+    expect(readers.filter((r) => r.noteSkipped).map((r) => r.name)).toEqual(["company"]);
+    expect(report.outcome).toBe("finished");
+    expect(report.finalNote).toContain("[company] No closing note");
+    expect(report.finalNote).toContain("[commentary] read 1");
+    expect(saved.find((r) => r.name === "company")?.noteSkipped).toBe(true);
   });
 
   it("tells the caller about each reader as it finishes, for the crash-recovery manifest", async () => {
@@ -194,5 +220,7 @@ describe("runBrief with readers", () => {
     expect(run.agent.outcome).toBe("finished");
     expect(run.agent.finalNote).toContain("[changelog] read 2");
     expect(summarise(run)).toContain("Readers: changelog finished, 2 calls, 2 pages,");
+    const skipped = { ...run, readers: run.readers?.map((r) => (r.name === "company" ? { ...r, noteSkipped: true } : r)) ?? null };
+    expect(summarise(skipped)).toContain("company finished without its closing note (budget ran out after every source was opened), 2 calls");
   });
 });

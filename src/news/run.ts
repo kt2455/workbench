@@ -707,7 +707,7 @@ export function summarise(run: BriefRun): string {
     ...(run.readers
       ? [
           `Readers: ${run.readers
-            .map((r) => `${r.name} ${r.outcome.replace(/_/g, " ")}, ${r.modelCalls} calls, ${r.pagesRead} pages, $${r.spentUsd.toFixed(4)} of $${r.budgetUsd.toFixed(2)}`)
+            .map((r) => `${r.name} ${r.noteSkipped ? "finished without its closing note (budget ran out after every source was opened)" : r.outcome.replace(/_/g, " ")}, ${r.modelCalls} calls, ${r.pagesRead} pages, $${r.spentUsd.toFixed(4)} of $${r.budgetUsd.toFixed(2)}`)
             .join("; ")}`,
         ]
       : []),
