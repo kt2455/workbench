@@ -39,7 +39,7 @@ if (!parsed.ok) {
 }
 
 const interestsFile = process.env.INTERESTS_FILE ?? "";
-const interests = interestsFile !== "" && existsSync(interestsFile) ? readFileSync(interestsFile, "utf8") : "";
+const interests = interestsFile !== "" && existsSync(interestsFile) ? readFileSync(interestsFile, "utf8").trim() : "";
 if (interestsFile !== "" && interests === "") console.log("The interests file was not found or is empty; the front page uses a general reader.");
 
 let run: BriefRun;

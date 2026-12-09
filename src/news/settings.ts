@@ -21,7 +21,7 @@
  * and Haiku 5.5 accepts the forced tool call the verdict form needs.
  *
  * Kyle raised the run cap from $1.50 to $2.00 on 2026-12-09, with $0.50 of it
- * kept for the verifier. The loop's share is unchanged at $1.20.
+ * kept for the verifier (since split with the drafter, below). The loop's share is unchanged at $1.20.
  *
  * The drafter (src/news/draft.ts) writes the brief's front page from the
  * checked claims. It runs on Sonnet 5.5, like the loop: choosing what matters
@@ -46,7 +46,7 @@ export interface AgentSettings {
   extractPrices: ModelPrices;
   verifyModel: string;
   verifyPrices: ModelPrices;
-  /** The most one run may spend, in US dollars: loop, extraction and verification together. */
+  /** The most one run may spend, in US dollars: loop, extraction, verification and the front page together. */
   runSpendCapUsd: number;
   /** Kept back from the loop for claim extraction, so the loop cannot use the whole cap. */
   extractReserveUsd: number;
