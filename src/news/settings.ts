@@ -29,6 +29,11 @@
  * verifier's $0.50 reserve is split, $0.20 for the verifier (run 8 spent $0.06
  * on it) and $0.30 for the drafter (one call; worst case about $0.22).
  *
+ * Kyle moved reserve to the loop on 2026-12-09, after run 11: with batches,
+ * extraction and the verifier spent $0.07 and $0.04 of their $0.30 and $0.20,
+ * while the loop stopped at its $1.20 share. Now extraction keeps $0.15, the
+ * verifier $0.10, and the loop's share is $1.45. The cap is unchanged.
+ *
  * Batches (CCA-20): with `useBatches` on, extraction and verification go
  * through the provider's batch service at half price (`batchPriceFactor`,
  * checked 2026-12-09 for Haiku 5.5: $0.05 in and $0.25 out per million). The
@@ -44,8 +49,9 @@
  * case against the cap before any answer comes back. So fewer parts may fit
  * than when calls went one at a time and real costs, far below the worst
  * case, came in as they went. At half price this matters only when the loop
- * has used nearly all of its share; a part skipped this way is listed as a
- * gap, as before.
+ * has used nearly all of its share. Parts skipped this way get another
+ * round once the first round's real costs are in, and are listed as gaps only
+ * if they still do not fit.
  */
 
 export interface ModelPrices {
@@ -95,8 +101,8 @@ export const NEWS_AGENT_SETTINGS: AgentSettings = {
   verifyModel: "claude-haiku-5-5",
   verifyPrices: { input: 0.1, output: 0.5, cacheWrite: 0.125, cacheRead: 0.01 },
   runSpendCapUsd: 2.0,
-  extractReserveUsd: 0.3,
-  verifyReserveUsd: 0.2,
+  extractReserveUsd: 0.15,
+  verifyReserveUsd: 0.1,
   draftModel: "claude-sonnet-5-5",
   draftPrices: { input: 2.0, output: 10.0, cacheWrite: 2.5, cacheRead: 0.1 },
   draftReserveUsd: 0.3,

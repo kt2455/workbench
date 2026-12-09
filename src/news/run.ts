@@ -336,6 +336,21 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
     for (const [i, item] of items.entries()) out.push(await fn(item, i));
     return out;
   };
+  /**
+   * Runs `forEach`, then again on the items it skipped at the spend cap, as
+   * long as each round gets something done. With batches, a round books every
+   * call's worst case at once, so items can be skipped that fit once real
+   * costs (far lower) are known. Without batches a second round skips at once.
+   */
+  const inRounds = async <T>(items: readonly T[], fn: (item: T) => Promise<void>, skipped: (item: T) => boolean): Promise<void> => {
+    let todo = [...items];
+    while (todo.length > 0) {
+      await forEach(todo, fn);
+      const left = todo.filter(skipped);
+      if (left.length === todo.length) return;
+      todo = left;
+    }
+  };
 
   const claims: BriefClaim[] = [];
   const rejectedByReason: BriefRun["rejectedByReason"] = {};
@@ -474,11 +489,19 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
     return accepted;
   };
 
-  const extracted = await forEach(parts, extractPart);
+  const extracted = new Map<Part, Claim[]>();
+  await inRounds(
+    parts,
+    async (part) => {
+      part.record.gap = null;
+      extracted.set(part, await extractPart(part));
+    },
+    (part) => part.record.gap === "skipped_at_spend_cap",
+  );
   // Added in page order, so a run's claim list does not depend on which answer came back first.
-  parts.forEach((part, i) => {
+  parts.forEach((part) => {
     if (part.record.gap !== null) extractionGaps.push({ url: part.url, sourceId: part.sourceId, reason: part.record.gap });
-    for (const claim of extracted[i]) {
+    for (const claim of extracted.get(part) ?? []) {
       claims.push({
         ...claim,
         source_id: part.sourceId,
@@ -502,9 +525,10 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
   });
   const unverified = (reason: string): Verification => ({ verdict: "unverified", reason, detected_pattern: null });
 
-  await forEach([...groups.values()], async (indexes) => {
+  const verifyGroup = async (indexes: number[]) => {
     const first = claims[indexes[0]];
     const record = briefPages[first.page].parts[first.part];
+    record.verifyGap = null;
     const toCheck = indexes.map((i) => claims[i]);
     const worst = worstCallUsd(VERIFY_PROMPT.text.length, verifyMessage(record.text, toCheck), VERIFY_MAX_OUTPUT_TOKENS, vPrices) * factor;
 
@@ -531,6 +555,10 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
         claims[claimIndex].verification = verifications[slot];
       });
     }
+  };
+  await inRounds([...groups.values()], verifyGroup, (indexes) => {
+    const first = claims[indexes[0]];
+    return briefPages[first.page].parts[first.part].verifyGap === "skipped_at_spend_cap";
   });
 
   const verdicts: BriefRun["verdicts"] = { supported: 0, overstated: 0, wrong_date: 0, not_supported: 0, unverified: 0 };
