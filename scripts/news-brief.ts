@@ -5,8 +5,9 @@
  *
  * Reads the API key from the NEWS_AGENT_API_KEY environment variable, which
  * the job fills from a GitHub secret that Kyle entered. The key is never
- * printed. Writes the full results to OUT_DIR/run.json and prints a summary
- * with numbers only. The results file includes the text of every page read
+ * printed. Writes the full results to OUT_DIR/run.json, a readable brief to
+ * OUT_DIR/brief.md (src/news/render.ts), and prints a summary with numbers
+ * only. The results file includes the text of every page read
  * (public news from allowlisted sources), so it must stay in the private
  * repository's job results and never be printed or committed here.
  *
@@ -18,6 +19,7 @@
 
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { renderBrief } from "../src/news/render";
 import { parseWindow, runBrief, summarise, type BriefRun } from "../src/news/run";
 import { NEWS_AGENT_SETTINGS } from "../src/news/settings";
 import { callAgentTurn, callTool } from "../src/provider";
@@ -51,6 +53,8 @@ try {
 const outDir = process.env.OUT_DIR ?? "brief-output";
 mkdirSync(outDir, { recursive: true });
 writeFileSync(join(outDir, "run.json"), `${JSON.stringify(run, null, 2)}\n`);
+// The readable brief. The news-brief job saves it in that private repository.
+writeFileSync(join(outDir, "brief.md"), renderBrief(run, { runDate: new Date().toISOString().slice(0, 10) }));
 
 const summary = summarise(run);
 console.log(summary);
