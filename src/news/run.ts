@@ -184,6 +184,8 @@ export interface BriefPage {
     rejected: Rejected[];
     /** Whether a second extraction call was made for this part, and why. */
     retry: "claims" | "call" | null;
+    /** Why the second call failed, if it did. */
+    retryGap: Extract<ExtractionResult, { ok: false }>["reason"] | null;
     /** Why verification of this part's claims failed or was skipped, if it was. */
     verifyGap: "skipped_at_spend_cap" | Extract<VerifyResult, { ok: false }>["reason"] | null;
   }>;
@@ -202,6 +204,8 @@ export interface RetryStats {
   claimsStillRejected: number;
   /** Claims the model left out on the retry, usually because the page does not support them. */
   claimsDropped: number;
+  /** New claims a retry added beyond the ones it was asked to fix. Not kept: a retry only fixes. */
+  extraClaimsIgnored: number;
 }
 
 export interface BriefRun {
@@ -225,6 +229,8 @@ export interface BriefRun {
   /** Verdicts on in-window claims, counted, and rejections counted by the kind of mistake. */
   verdicts: Record<Verification["verdict"], number>;
   rejectedByPattern: Partial<Record<Pattern, number>>;
+  /** Verdicts the verifier wrote that code could not use (unknown claim number, a second verdict, a bad value). */
+  verifierProblems: number;
   /**
    * What goes to Kyle instead of into the brief, as positions in `claims`:
    * claims the verifier rejected, and claims it could not check. Coverage gaps
@@ -284,6 +290,7 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
     claimsFixed: 0,
     claimsStillRejected: 0,
     claimsDropped: 0,
+    extraClaimsIgnored: 0,
   };
 
   const briefPages: BriefPage[] = [];
@@ -302,7 +309,7 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
     const kept: BriefPage = { url: page.url, sourceId: page.sourceId, truncated: page.truncated, parts: [] };
     briefPages.push(kept);
     for (const [partIndex, part] of splitForExtraction(page.text).entries()) {
-      const record: BriefPage["parts"][number] = { text: part, gap: null, claims: 0, rejected: [], retry: null, verifyGap: null };
+      const record: BriefPage["parts"][number] = { text: part, gap: null, claims: 0, rejected: [], retry: null, retryGap: null, verifyGap: null };
       kept.parts.push(record);
       if (report.spentUsd + extractSpent + worstPage > extractCap) {
         extractionGaps.push({ url: page.url, sourceId: page.sourceId, reason: "skipped_at_spend_cap" });
@@ -323,6 +330,7 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
           result = await extract(target, previous);
           extractSpent += costUsd(result, prices);
           if (result.ok) retries.wholeRepliesFixed += 1;
+          else record.retryGap = result.reason;
         }
       }
       if (!result.ok) {
@@ -350,7 +358,9 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
           if (second.ok) {
             // A "fixed" claim that repeats one already kept is not added twice.
             const seen = new Set(accepted.map((c) => c.claim));
-            const fresh = second.claims.filter((c) => !seen.has(c.claim)).slice(0, fixable.length);
+            const unseen = second.claims.filter((c) => !seen.has(c.claim));
+            const fresh = unseen.slice(0, fixable.length);
+            retries.extraClaimsIgnored += unseen.length - fresh.length;
             const stillRejected = second.rejected.map((r): Rejected => ({ ...r, retried: true }));
             const dropped = Math.max(0, fixable.length - fresh.length - stillRejected.length);
             retries.claimsFixed += fresh.length;
@@ -364,6 +374,7 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
           } else {
             // The retry itself failed: the first try's rejections stand.
             retries.claimsStillRejected += fixable.length;
+            record.retryGap = second.reason;
           }
         }
       }
@@ -388,6 +399,7 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
   // Verification: one call per part, for that part's in-window claims.
   const vPrices = settings.verifyPrices;
   let verifySpent = 0;
+  let verifierProblems = 0;
   const groups = new Map<string, number[]>();
   claims.forEach((c, i) => {
     if (c.window !== "in_window") return;
@@ -418,6 +430,7 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
       record.verifyGap = result.reason;
       for (const i of indexes) claims[i].verification = unverified(`Not checked: the verifier's reply failed (${result.reason}).`);
     } else {
+      verifierProblems += result.problems;
       indexes.forEach((claimIndex, slot) => {
         claims[claimIndex].verification = result.verifications[slot];
       });
@@ -452,6 +465,7 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
     extractionRetries: retries,
     verdicts,
     rejectedByPattern,
+    verifierProblems,
     forKyle,
     extractSpentUsd: round(extractSpent),
     verifySpentUsd: round(verifySpent),
@@ -497,8 +511,8 @@ export function summarise(run: BriefRun): string {
     `Claims set aside: ${rejected || "none"}`,
     `Sources not read: ${run.sourcesNotRead.join(", ") || "none"}`,
     `Extraction gaps: ${run.extractionGaps.length}`,
-    `Extractor retries: ${r.calls} calls; claims sent back ${r.claimsSentBack}, fixed ${r.claimsFixed}, still rejected ${r.claimsStillRejected}, dropped ${r.claimsDropped}; whole replies retried ${r.wholeReplies}, fixed ${r.wholeRepliesFixed}`,
-    `Verifier: ${v.supported} supported, ${v.overstated} overstated, ${v.wrong_date} wrong date, ${v.not_supported} not supported, ${v.unverified} unverified`,
+    `Extractor retries: ${r.calls} calls; claims sent back ${r.claimsSentBack}, fixed ${r.claimsFixed}, still rejected ${r.claimsStillRejected}, dropped ${r.claimsDropped}, extras ignored ${r.extraClaimsIgnored}; whole replies retried ${r.wholeReplies}, fixed ${r.wholeRepliesFixed}`,
+    `Verifier: ${v.supported} supported, ${v.overstated} overstated, ${v.wrong_date} wrong date, ${v.not_supported} not supported, ${v.unverified} unverified; unusable verdicts ${run.verifierProblems}`,
     `Rejected by kind of mistake: ${patterns || "none"}`,
     `For Kyle: ${run.forKyle.rejected.length} rejected, ${run.forKyle.unverified.length} unverified`,
     `Spent: $${run.totalSpentUsd.toFixed(4)} (loop $${run.agent.spentUsd.toFixed(4)}, extraction $${run.extractSpentUsd.toFixed(4)}, verifier $${run.verifySpentUsd.toFixed(4)})`,

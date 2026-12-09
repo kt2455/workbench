@@ -288,7 +288,16 @@ describe("extractor retries (CCA-19)", () => {
     const result = await run(extract);
     expect(result.rejectedByReason).toEqual({ excerpt_not_in_source: 1 });
     expect(result.extractionRetries).toMatchObject({ calls: 1, claimsStillRejected: 1 });
+    expect(result.pages[0].parts[0]).toMatchObject({ retry: "claims", retryGap: "truncated" });
     expect(result.extractionGaps).toEqual([]);
+  });
+
+  it("keeps only as many retried claims as were sent back, and counts the rest", async () => {
+    const extra = { ...fixed, claim: "Acme also did something new.", excerpt: "Added: Acme exports now reach 500 rows." };
+    const extract = extractModel({}, { retry: () => ({ ok: true, inputTokens: 500, outputTokens: 50, input: { claims: [fixed, extra] } }) });
+    const result = await run(extract);
+    expect(result.claims.map((c) => c.claim)).not.toContain(extra.claim);
+    expect(result.extractionRetries).toMatchObject({ claimsFixed: 1, extraClaimsIgnored: 1 });
   });
 
   it("does not retry a page that simply had too many claims", async () => {
@@ -418,6 +427,16 @@ describe("the verifier (CCA-19)", () => {
     expect(extract.verifies).toHaveLength(1);
     expect(result.pages[0].parts[0].verifyGap).toBe("malformed");
     expect(result.verdicts.unverified).toBe(2);
+  });
+
+  it("counts verdicts it could not use", async () => {
+    const extract = extractModel(
+      { Changelog: twoInWindow },
+      { verify: (r) => { const res = supportAll(r); if (res.ok) (res.input as { verdicts: unknown[] }).verdicts.push({ claim_id: 9, verdict: "supported", reason: "x", detected_pattern: null }); return res; } },
+    );
+    const result = await run(extract);
+    expect(result.verifierProblems).toBe(1);
+    expect(result.verdicts.supported).toBe(2);
   });
 
   it("marks claims unverified, never supported, when the check could pass the cap", async () => {
@@ -607,7 +626,7 @@ describe("summarise", () => {
     expect(text).toContain("Claims: 1 in the window, 1 undated, 1 outside it");
     expect(text).toContain("Sources not read: quiet-co");
     expect(text).toContain("Claims set aside: dropped_on_retry 1");
-    expect(text).toContain("Verifier: 1 supported, 0 overstated, 0 wrong date, 0 not supported, 0 unverified");
+    expect(text).toContain("Verifier: 1 supported, 0 overstated, 0 wrong date, 0 not supported, 0 unverified; unusable verdicts 0");
     expect(text).toContain("For Kyle: 0 rejected, 0 unverified");
     expect(text).not.toMatch(/Acme|500 rows|acme-log: read|The page says so/);
   });

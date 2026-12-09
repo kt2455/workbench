@@ -12,8 +12,9 @@
  *
  * One call covers one part of a page and all of that part's in-window claims.
  * The design first proposed one call per claim; one per part sends each page
- * once instead of once per claim, which is about 60 calls a run instead of
- * about 400, and keeps the verifier well inside its $0.50 reserve.
+ * once instead of once per claim. From run 7's numbers (about 415 in-window
+ * claims), that is an estimated 60 calls a run instead of 400, which keeps the
+ * verifier well inside its $0.50 reserve.
  *
  * The verdict form is a forced tool call, like extraction. Code then checks
  * the verdicts: every claim must get exactly one valid verdict, and a claim
