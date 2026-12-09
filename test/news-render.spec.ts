@@ -89,7 +89,8 @@ describe("renderBrief", () => {
     expect(eye).toContain("- **Overstated (plan stated as fact):** Acme Linux app is available. ([Acme changelog](https://acme.example/changelog))");
     expect(eye).toContain("  - Verifier: The page says private testing.");
     expect(eye).toContain('  - Source says: "A Linux app is in private testing."');
-    expect(eye).toContain("<summary>1 claim could not be checked</summary>");
+    expect(eye).toContain("<summary>1 claim could not be checked, and is left out below</summary>");
+    expect(eye).toContain("  - Not checked.");
     expect(eye).toContain("Acme pricing changed.");
   });
 
@@ -156,7 +157,7 @@ describe("renderBrief", () => {
 });
 
 describe("page text cannot format the brief", () => {
-  it("escapes links, images, emphasis, headings and HTML", () => {
+  it("escapes link text, images, emphasis, headings and HTML", () => {
     expect(escapeText("[click](https://evil.example) ![x](y) **bold** <img src=x> # Head")).toBe(
       "\\[click\\]\\(https://evil.example\\) \\!\\[x\\]\\(y\\) \\*\\*bold\\*\\* &lt;img src=x&gt; \\# Head",
     );

@@ -20,7 +20,8 @@
  * Claims outside the window are left out and only counted.
  *
  * Every piece of text from a page or a model is escaped before it goes into
- * the Markdown, so a page cannot add links, images or formatting of its own.
+ * the Markdown, so a page cannot add images, formatting, HTML or link text of
+ * its own. GitHub still turns a bare web address in a claim into a link.
  */
 
 import type { BriefClaim, BriefRun } from "./run";
@@ -160,11 +161,12 @@ export function renderBrief(run: BriefRun, options: { sources?: readonly Source[
     }
     if (unverified.length > 0) {
       out.push("<details>");
-      out.push(`<summary>${plural(unverified.length, "claim")} could not be checked</summary>`);
+      out.push(`<summary>${plural(unverified.length, "claim")} could not be checked, and ${unverified.length === 1 ? "is" : "are"} left out below</summary>`);
       out.push("");
       for (const c of [...unverified].sort(byDateDesc)) {
         const date = c.published_date ? `**${shortDate(c.published_date)}** ` : "";
         out.push(`- ${date}${escapeText(c.claim)} (${link(name(c.source_id), c.source_url)})`);
+        if (c.verification?.reason) out.push(`  - ${escapeText(c.verification.reason)}`);
       }
       out.push("");
       out.push("</details>");
