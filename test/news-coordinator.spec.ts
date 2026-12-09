@@ -54,16 +54,19 @@ const startsIn = (request: AgentTurnRequest): string[] => {
  * in its task (or only those `pick` allows, and `extra` addresses too); on its
  * second it finishes. It records how many calls were in flight at once.
  */
-function readerModel(options: { pick?: (url: string, starts: string[]) => boolean; extra?: string[] } = {}) {
+function readerModel(
+  options: { pick?: (url: string, starts: string[]) => boolean; extra?: string[]; delayMs?: (starts: string[]) => number; down?: boolean } = {},
+) {
   const tasks: string[][] = [];
   let inFlight = 0;
   let maxInFlight = 0;
   const caller = async (request: AgentTurnRequest): Promise<AgentTurnResult> => {
+    const starts = startsIn(request);
     inFlight += 1;
     maxInFlight = Math.max(maxInFlight, inFlight);
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await new Promise((resolve) => setTimeout(resolve, options.delayMs?.(starts) ?? 5));
     inFlight -= 1;
-    const starts = startsIn(request);
+    if (options.down) return { ok: false, reason: "unavailable" } as AgentTurnResult;
     if (request.messages.length === 1) {
       tasks.push(starts);
       const urls = [...starts.filter((url) => (options.pick ? options.pick(url, starts) : true)), ...(options.extra ?? [])];
@@ -98,11 +101,43 @@ describe("the coordinator (CCA-21)", () => {
     expect(model.maxInFlight()).toBe(3);
   });
 
-  it("shares the budget, pages and calls by number of sources", async () => {
+  it("shares the budget, pages and calls by number of sources, rounded down", async () => {
     const { readers } = await coordinate(readerModel());
-    // $1.00 over 4 sources: the changelog reader has 2 of them.
-    expect(readers.map((r) => r.budgetUsd)).toEqual([0.5, 0.25, 0.25]);
+    // $1.00, 80 pages and 8 calls over 4 sources: the changelog reader has 2 of them.
+    expect(readers.map((r) => [r.budgetUsd, r.maxFetches, r.maxCalls])).toEqual([
+      [0.5, 40, 4],
+      [0.25, 20, 2],
+      [0.25, 20, 2],
+    ]);
     expect(readers.reduce((sum, r) => sum + r.budgetUsd, 0)).toBeLessThanOrEqual(SETTINGS.runSpendCapUsd);
+  });
+
+  it("keeps the follow-up inside what is left of the call limit", async () => {
+    const model = readerModel({ pick: (url, starts) => url !== "https://bolt.example/changelog" || starts.length === 1 });
+    const { readers } = await coordinate(model, { settings: { ...SETTINGS, maxModelCalls: 7 } });
+    // 7 calls over 4 sources: 3, 1 and 1, rounded down. The first round uses 2 + 1 + 1, leaving 3; the follow-up
+    // for one source may use 2 of them.
+    expect(readers.map((r) => [r.name, r.maxCalls, r.modelCalls])).toEqual([
+      ["changelog", 3, 2],
+      ["company", 1, 1],
+      ["commentary", 1, 1],
+      ["follow_up", 2, 2],
+    ]);
+    expect(readers.reduce((sum, r) => sum + r.modelCalls, 0)).toBeLessThanOrEqual(7);
+  });
+
+  it("sends no follow-up when the provider was down", async () => {
+    const { readers } = await coordinate(readerModel({ down: true }));
+    expect(readers.map((r) => r.name)).toEqual(["changelog", "company", "commentary"]);
+    expect(readers.every((r) => r.outcome === "provider_unavailable")).toBe(true);
+  });
+
+  it("sends no follow-up for a source whose fetch already failed twice", async () => {
+    const broken: Fetcher = async (url) =>
+      url.startsWith("https://bolt.example/") ? new Response("down", { status: 503 }) : web(url, {});
+    const { readers, report } = await coordinate(readerModel(), { fetcher: broken });
+    expect(readers.map((r) => r.name)).toEqual(["changelog", "company", "commentary"]);
+    expect(report.failures.filter((f) => f.sourceId === "bolt-log")).toHaveLength(1);
   });
 
   it("refuses a reader's fetch outside its own group, so readers cannot duplicate each other", async () => {
@@ -124,11 +159,19 @@ describe("the coordinator (CCA-21)", () => {
     expect(new Set(report.pages.map((p) => p.sourceId))).toEqual(new Set(["acme-log", "bolt-log", "zed-blog", "pundit"]));
   });
 
-  it("joins pages in group order and reports the worst outcome, whichever reader finished first", async () => {
-    const model = readerModel();
-    const { report } = await coordinate(model, { settings: { ...SETTINGS, runSpendCapUsd: 0.06 } });
+  it("joins pages in group order, whichever reader finished first", async () => {
+    // The changelog reader is slowest, so it finishes last.
+    const model = readerModel({ delayMs: (starts) => (starts.length === 2 ? 30 : 1) });
+    const finished: string[] = [];
+    const { report } = await coordinate(model, { onReader: (r) => finished.push(r.name) });
+    expect(finished.at(-1)).toBe("changelog");
     expect(report.pages.map((p) => p.sourceId)).toEqual(["acme-log", "bolt-log", "zed-blog", "pundit"]);
-    // $0.03 for the changelog reader covers its first call ($0.008 + worst output), not the second; the others get $0.01.
+  });
+
+  it("reports the worst outcome any reader had", async () => {
+    // $0.06 over 4 sources gives the company and commentary readers $0.01 each: too little for one call.
+    const { report, readers } = await coordinate(readerModel(), { settings: { ...SETTINGS, runSpendCapUsd: 0.06 } });
+    expect(readers.find((r) => r.name === "company")?.outcome).toBe("stopped_at_spend_cap");
     expect(report.outcome).toBe("stopped_at_spend_cap");
     expect(report.spentUsd).toBeLessThanOrEqual(0.06);
   });

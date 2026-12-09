@@ -34,6 +34,9 @@ export interface ReaderResult {
   name: SourceGroup | "follow_up";
   sourceIds: string[];
   budgetUsd: number;
+  /** Its share of the run's page and call limits. */
+  maxFetches: number;
+  maxCalls: number;
   outcome: RunOutcome;
   modelCalls: number;
   spentUsd: number;
@@ -82,6 +85,8 @@ export async function runReaders(options: CoordinatorOptions): Promise<{ report:
       name,
       sourceIds: groupSources.map((s) => s.id),
       budgetUsd,
+      maxFetches,
+      maxCalls,
       outcome: report.outcome,
       modelCalls: report.modelCalls,
       spentUsd: report.spentUsd,
@@ -92,7 +97,8 @@ export async function runReaders(options: CoordinatorOptions): Promise<{ report:
     return { reader, report };
   };
 
-  // Every reader starts now and they run at the same time. Budget, pages and calls are shared by number of sources.
+  // Every reader starts now and they run at the same time. Budget, pages and calls are shared by number of
+  // sources, rounded down, so the shares never add up to more than the whole.
   const n = sources.length;
   const first = await Promise.all(
     groups.map((g) =>
@@ -101,20 +107,27 @@ export async function runReaders(options: CoordinatorOptions): Promise<{ report:
         g.sources,
         share(budget, g.sources.length, n),
         Math.max(1, Math.floor((MAX_FETCHES * g.sources.length) / n)),
-        Math.max(1, Math.ceil((settings.maxModelCalls * g.sources.length) / n)),
+        Math.max(1, Math.floor((settings.maxModelCalls * g.sources.length) / n)),
       ),
     ),
   );
 
-  // Coverage: a source no reader opened gets one follow-up reader, paid from what is left.
+  // Coverage: a source no reader opened gets one follow-up reader, paid from what is left. Not when the
+  // provider was down or refused (a second reader would meet the same), and not for a source whose fetch
+  // already failed twice (it is on the gaps list; fetching it again would only repeat that).
   const results = [...first];
   const opened = new Set(first.flatMap((r) => r.report.pages.map((p) => p.sourceId)));
-  const missed = sources.filter((s) => !opened.has(s.id));
+  const failed = new Set(first.flatMap((r) => r.report.failures.map((f) => f.sourceId)));
+  const missed = sources.filter((s) => !opened.has(s.id) && !failed.has(s.id));
+  const blocked = first.some((r) => r.report.outcome === "provider_unavailable" || r.report.outcome === "refused");
   const spent = first.reduce((sum, r) => sum + r.report.spentUsd, 0);
   const left = Math.floor((budget - spent) * 100) / 100;
   const pagesLeft = MAX_FETCHES - first.reduce((sum, r) => sum + r.report.pages.length + r.report.failures.length, 0);
-  if (missed.length > 0 && left > 0 && pagesLeft > 0) {
-    results.push(await runOne("follow_up", missed, left, Math.min(pagesLeft, missed.length * 4), Math.max(1, missed.length * 2)));
+  const callsLeft = settings.maxModelCalls - first.reduce((sum, r) => sum + r.report.modelCalls, 0);
+  if (missed.length > 0 && !blocked && left > 0 && pagesLeft > 0 && callsLeft > 0) {
+    results.push(
+      await runOne("follow_up", missed, left, Math.min(pagesLeft, missed.length * 4), Math.min(callsLeft, missed.length * 2)),
+    );
   }
 
   // Joined in a fixed order: the groups as listed, then the follow-up.

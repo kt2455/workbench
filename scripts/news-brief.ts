@@ -80,7 +80,7 @@ try {
   });
 } catch {
   // One fixed line, so the log stays numbers only. The error is not printed.
-  console.error("The run stopped with an unexpected error. Nothing was saved.");
+  console.error("The run stopped with an unexpected error. Readers that finished are saved in readers/; nothing else was.");
   process.exit(1);
 }
 
