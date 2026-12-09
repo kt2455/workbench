@@ -17,8 +17,11 @@ const SETTINGS: AgentSettings = {
   loopPrices: { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.1 },
   extractModel: "extract-model",
   extractPrices: { input: 0.1, output: 0.5, cacheWrite: 0.125, cacheRead: 0.01 },
+  verifyModel: "verify-model",
+  verifyPrices: { input: 0.1, output: 0.5, cacheWrite: 0.125, cacheRead: 0.01 },
   runSpendCapUsd: 1.5,
   extractReserveUsd: 0.3,
+  verifyReserveUsd: 0,
   maxModelCalls: 10,
   maxOutputTokens: 4000,
 };
@@ -65,11 +68,51 @@ function loopModel() {
   };
 }
 
-/** The extractor returns canned claims for each page. */
-function extractModel(overrides: Record<string, ToolResult> = {}) {
+const isRetry = (r: ToolRequest) => r.user.includes("<previous_attempt>") || r.user.includes("Your previous reply could not be used");
+
+/** Every claim in a verifier request is supported, unless `verdict` says otherwise. */
+function supportAll(request: ToolRequest, verdict?: (line: string, id: number) => Record<string, unknown> | undefined): ToolResult {
+  const block = request.user.slice(request.user.lastIndexOf("<claims>"));
+  const lines = block.split("\n").filter((l) => /^\d+\. /.test(l));
+  return {
+    ok: true,
+    inputTokens: 800,
+    outputTokens: 100,
+    input: {
+      verdicts: lines.map((line, i) =>
+        verdict?.(line, i + 1) ?? { claim_id: i + 1, verdict: "supported", reason: "The page says so.", detected_pattern: null },
+      ),
+    },
+  };
+}
+
+/**
+ * The stand-in for every forced tool call: the extractor returns canned claims
+ * for each page, a retry returns nothing unless overridden (the model leaves
+ * out what it cannot fix), and the verifier supports everything unless told
+ * otherwise. Requests are kept apart by kind.
+ */
+function extractModel(
+  overrides: Record<string, ToolResult> = {},
+  more: { retry?: (r: ToolRequest) => ToolResult | undefined; verify?: (r: ToolRequest) => ToolResult } = {},
+) {
   const requests: ToolRequest[] = [];
+  const retries: ToolRequest[] = [];
+  const verifies: ToolRequest[] = [];
   const caller = async (request: ToolRequest): Promise<ToolResult> => {
+    if (request.tool.name === "record_verdicts") {
+      verifies.push(request);
+      return more.verify ? more.verify(request) : supportAll(request);
+    }
+    if (isRetry(request)) {
+      retries.push(request);
+      const custom = more.retry?.(request);
+      if (custom) return custom;
+      for (const [marker, result] of Object.entries(overrides)) if (request.user.includes(marker)) return result;
+      return { ok: true, inputTokens: 500, outputTokens: 50, input: { claims: [] } };
+    }
     requests.push(request);
+
     for (const [marker, result] of Object.entries(overrides)) if (request.user.includes(marker)) return result;
     if (request.user.includes("Changelog")) {
       return {
@@ -94,7 +137,7 @@ function extractModel(overrides: Record<string, ToolResult> = {}) {
       },
     };
   };
-  return { caller, requests };
+  return { caller, requests, retries, verifies };
 }
 
 describe("runBrief", () => {
@@ -111,9 +154,16 @@ describe("runBrief", () => {
       ["pundit", "commentary", "undated"],
     ]);
     expect(run.claims[0].source_url).toBe("https://acme.example/changelog");
-    expect(run.rejectedByReason).toEqual({ excerpt_not_in_source: 1 });
+    // The made-up excerpt went back once; the stand-in left it out, as a model should when the page lacks it.
+    expect(extract.retries).toHaveLength(1);
+    expect(run.rejectedByReason).toEqual({ dropped_on_retry: 1 });
     expect(run.sourcesNotRead).toEqual(["quiet-co"]);
     expect(run.extractionGaps).toEqual([]);
+    // Only the in-window claim is verified; the others carry no verdict.
+    expect(extract.verifies.map((r) => r.model)).toEqual(["verify-model"]);
+    expect(run.claims.map((c) => c.verification?.verdict ?? null)).toEqual(["supported", null, null]);
+    expect(run.verdicts).toEqual({ supported: 1, overstated: 0, wrong_date: 0, not_supported: 0, unverified: 0 });
+    expect(run.forKyle).toEqual({ rejected: [], unverified: [] });
   });
 
   it("keeps each page as extraction saw it, so a run can be checked by hand", async () => {
@@ -133,10 +183,12 @@ describe("runBrief", () => {
 
   it("adds up the loop and extraction spend", async () => {
     const run = await runBrief({ turnCaller: loopModel().caller, toolCaller: extractModel().caller, settings: SETTINGS, window: WINDOW, fetcher: web, sources: SOURCES });
-    // Loop: 2 × (3000 × $2 + 200 × $10) per million = $0.016. Extraction: (3000 × $0.1 + 400 × $0.5) per million = $0.0005.
+    // Loop: 2 × (3000 × $2 + 200 × $10) per million = $0.016. Extraction: (3500 × $0.1 + 450 × $0.5) per million
+    // = $0.000575, with the Acme retry. Verifier: one call, (800 × $0.1 + 100 × $0.5) per million = $0.00013.
     expect(run.agent.spentUsd).toBeCloseTo(0.016);
-    expect(run.extractSpentUsd).toBeCloseTo(0.0005);
-    expect(run.totalSpentUsd).toBeCloseTo(0.0165);
+    expect(run.extractSpentUsd).toBeCloseTo(0.000575, 6);
+    expect(run.verifySpentUsd).toBeCloseTo(0.00013, 6);
+    expect(run.totalSpentUsd).toBeCloseTo(0.016705, 6);
   });
 
   it("keeps a reserve for extraction out of the loop's cap", async () => {
@@ -181,6 +233,254 @@ describe("runBrief", () => {
   });
 });
 
+describe("extractor retries (CCA-19)", () => {
+  const run = (extract: ReturnType<typeof extractModel>, settings: Partial<AgentSettings> = {}) =>
+    runBrief({ turnCaller: loopModel().caller, toolCaller: extract.caller, settings: { ...SETTINGS, ...settings }, window: WINDOW, fetcher: web, sources: SOURCES });
+  const fixed = { claim: "Acme dark mode arrived.", excerpt: "Added: Acme dark mode.", published_date: "2026-11-30", category: "release", other_detail: null };
+
+  it("sends a fixable failure back once, with the page, the failed output and the exact error", async () => {
+    const extract = extractModel();
+    await run(extract);
+    expect(extract.retries).toHaveLength(1);
+    const [retry] = extract.retries;
+    expect(retry.user.startsWith(`<source>\n${ACME}\n</source>`)).toBe(true);
+    expect(retry.user).toContain("<previous_attempt>\n1. Problem: the excerpt does not appear word for word in the source.");
+    expect(retry.user).toContain('"excerpt":"Acme never said this anywhere"');
+    expect(retry.user).toContain("If the source does not support a claim, leave that claim out.");
+    // Only the failed claim goes back, not the ones that passed.
+    expect(retry.user).not.toContain("Acme exports reach 500 rows.");
+    expect(retry.system).toBe(extract.requests[0].system);
+  });
+
+  it("keeps a claim the retry fixed, and logs both tries", async () => {
+    const extract = extractModel({}, { retry: () => ({ ok: true, inputTokens: 500, outputTokens: 50, input: { claims: [fixed] } }) });
+    const result = await run(extract);
+    expect(result.claims.map((c) => c.claim)).toContain("Acme dark mode arrived.");
+    expect(result.rejectedByReason).toEqual({});
+    expect(result.extractionRetries).toMatchObject({ calls: 1, claimsSentBack: 1, claimsFixed: 1, claimsStillRejected: 0, claimsDropped: 0 });
+    expect(result.pages[0].parts[0]).toMatchObject({ retry: "claims", claims: 3 });
+    expect(result.pages[0].parts[0].rejected).toEqual([expect.objectContaining({ reason: "excerpt_not_in_source" })]);
+  });
+
+  it("does not add a fixed claim twice", async () => {
+    const again = { claim: "Acme exports reach 500 rows.", excerpt: "Added: Acme exports now reach 500 rows.", published_date: "2026-11-30", category: "release", other_detail: null };
+    const extract = extractModel({}, { retry: () => ({ ok: true, inputTokens: 500, outputTokens: 50, input: { claims: [again] } }) });
+    const result = await run(extract);
+    expect(result.claims.filter((c) => c.claim === again.claim)).toHaveLength(1);
+    expect(result.extractionRetries).toMatchObject({ claimsFixed: 0, claimsDropped: 1 });
+  });
+
+  it("marks what the retry still got wrong, and does not try a third time", async () => {
+    const bad = { ...fixed, excerpt: "still not on the page at all" };
+    const extract = extractModel({}, { retry: () => ({ ok: true, inputTokens: 500, outputTokens: 50, input: { claims: [bad] } }) });
+    const result = await run(extract);
+    expect(extract.retries).toHaveLength(1);
+    expect(result.rejectedByReason).toEqual({ excerpt_not_in_source: 1 });
+    expect(result.pages[0].parts[0].rejected.map((r) => [r.reason, r.retried ?? false])).toEqual([
+      ["excerpt_not_in_source", false],
+      ["excerpt_not_in_source", true],
+    ]);
+    expect(result.extractionRetries).toMatchObject({ claimsStillRejected: 1, claimsDropped: 0 });
+  });
+
+  it("keeps the first try's rejections when the retry call fails", async () => {
+    const extract = extractModel({}, { retry: () => ({ ok: false, reason: "truncated", inputTokens: 500, outputTokens: 8000 }) });
+    const result = await run(extract);
+    expect(result.rejectedByReason).toEqual({ excerpt_not_in_source: 1 });
+    expect(result.extractionRetries).toMatchObject({ calls: 1, claimsStillRejected: 1 });
+    expect(result.pages[0].parts[0]).toMatchObject({ retry: "claims", retryGap: "truncated" });
+    expect(result.extractionGaps).toEqual([]);
+  });
+
+  it("keeps only as many retried claims as were sent back, and counts the rest", async () => {
+    const extra = { ...fixed, claim: "Acme also did something new.", excerpt: "Added: Acme exports now reach 500 rows." };
+    const extract = extractModel({}, { retry: () => ({ ok: true, inputTokens: 500, outputTokens: 50, input: { claims: [fixed, extra] } }) });
+    const result = await run(extract);
+    expect(result.claims.map((c) => c.claim)).not.toContain(extra.claim);
+    expect(result.extractionRetries).toMatchObject({ claimsFixed: 1, extraClaimsIgnored: 1 });
+  });
+
+  it("does not retry a page that simply had too many claims", async () => {
+    const many = Array.from({ length: 41 }, (_, i) => ({ ...fixed, claim: `Acme claim ${i}.` }));
+    const extract = extractModel({ Changelog: { ok: true, inputTokens: 2000, outputTokens: 300, input: { claims: many } } });
+    const result = await run(extract);
+    expect(result.rejectedByReason).toEqual({ over_limit: 1 });
+    expect(extract.retries.filter((r) => r.user.includes("Changelog"))).toHaveLength(0);
+  });
+
+  it("retries a whole reply that did not use the form, once", async () => {
+    let first = true;
+    const extract = extractModel(
+      {},
+      {
+        retry: (r) => (r.user.includes("Notes") ? { ok: true, inputTokens: 500, outputTokens: 50, input: { claims: [] } } : undefined),
+      },
+    );
+    const caller = extract.caller;
+    const wrapped = async (r: ToolRequest): Promise<ToolResult> => {
+      if (r.tool.name === "record_claims" && r.user.includes("Notes") && first) {
+        first = false;
+        extract.requests.push(r);
+        return { ok: false, reason: "no_tool_call", inputTokens: 1000, outputTokens: 50 };
+      }
+      return caller(r);
+    };
+    const result = await runBrief({ turnCaller: loopModel().caller, toolCaller: wrapped, settings: SETTINGS, window: WINDOW, fetcher: web, sources: SOURCES });
+    const punditRetry = extract.retries.find((r) => r.user.includes("Notes"));
+    expect(punditRetry?.user).toContain("Your previous reply could not be used");
+    expect(result.extractionGaps).toEqual([]);
+    expect(result.pages[1].parts[0]).toMatchObject({ retry: "call", gap: null });
+    expect(result.extractionRetries).toMatchObject({ wholeReplies: 1, wholeRepliesFixed: 1 });
+  });
+
+  it("does not retry a reply cut off at its length limit, or a refusal", async () => {
+    for (const failure of [
+      { ok: false, reason: "truncated", inputTokens: 1000, outputTokens: 8000 },
+      { ok: false, reason: "refused", inputTokens: 1000, outputTokens: 5 },
+    ] as ToolResult[]) {
+      const extract = extractModel({ Notes: failure });
+      const result = await run(extract);
+      expect(extract.retries.filter((r) => r.user.includes("Notes"))).toHaveLength(0);
+      expect(result.extractionGaps.map((g) => g.sourceId)).toEqual(["pundit"]);
+    }
+  });
+
+  it("skips a retry that could pass extraction's share of the cap", async () => {
+    // The loop spends $0.016. A page's worst case is about $0.006, so the Acme page fits under $0.022.
+    // It then costs $0.0035, and a retry's worst case (about $0.0045) would pass the cap: no retry.
+    const claims = [
+      { claim: "Acme exports reach 500 rows.", excerpt: "Added: Acme exports now reach 500 rows.", published_date: "2026-11-30", category: "release", other_detail: null },
+      { claim: "Acme invented this.", excerpt: "Acme never said this anywhere", published_date: null, category: "release", other_detail: null },
+    ];
+    const extract = extractModel({ Changelog: { ok: true, inputTokens: 20_000, outputTokens: 3000, input: { claims } } });
+    const result = await run(extract, { runSpendCapUsd: 0.022, extractReserveUsd: 0, maxOutputTokens: 100 });
+    expect(extract.requests).toHaveLength(1);
+    expect(extract.retries).toHaveLength(0);
+    expect(result.pages[0].parts[0].retry).toBeNull();
+    // The first try's rejection stands.
+    expect(result.rejectedByReason).toEqual({ excerpt_not_in_source: 1 });
+    expect(result.totalSpentUsd).toBeLessThanOrEqual(0.022);
+  });
+});
+
+describe("the verifier (CCA-19)", () => {
+  const run = (extract: ReturnType<typeof extractModel>, settings: Partial<AgentSettings> = {}) =>
+    runBrief({ turnCaller: loopModel().caller, toolCaller: extract.caller, settings: { ...SETTINGS, ...settings }, window: WINDOW, fetcher: web, sources: SOURCES });
+  const twoInWindow: ToolResult = {
+    ok: true,
+    inputTokens: 2000,
+    outputTokens: 300,
+    input: {
+      claims: [
+        { claim: "Acme exports reach 500 rows.", excerpt: "Added: Acme exports now reach 500 rows.", published_date: "2026-11-30", category: "release", other_detail: null },
+        { claim: "Acme added dark mode this week.", excerpt: "Added: Acme dark mode.", published_date: "2026-11-30", category: "release", other_detail: null },
+      ],
+    },
+  };
+
+  it("checks all of a part's in-window claims in one call, against that part", async () => {
+    const extract = extractModel({ Changelog: twoInWindow });
+    await run(extract);
+    expect(extract.verifies).toHaveLength(1);
+    expect(extract.verifies[0].user).toContain(`<source>\n${ACME}\n</source>`);
+    expect(extract.verifies[0].user).toContain("1. Acme exports reach 500 rows.");
+    expect(extract.verifies[0].user).toContain("2. Acme added dark mode this week.");
+    // Claims outside the window and undated claims are not sent.
+    expect(extract.verifies[0].user).not.toContain("Acme says exports");
+  });
+
+  it("sends a rejected claim to Kyle with its reason and pattern, and never asks again", async () => {
+    const extract = extractModel(
+      { Changelog: twoInWindow },
+      {
+        verify: (r) =>
+          supportAll(r, (_line, id) =>
+            id === 2 ? { claim_id: 2, verdict: "wrong_date", reason: "The page dates dark mode 2026-10-01.", detected_pattern: "wrong_date" } : undefined,
+          ),
+      },
+    );
+    const result = await run(extract);
+    expect(extract.verifies).toHaveLength(1);
+    expect(result.claims[1].verification).toEqual({ verdict: "wrong_date", reason: "The page dates dark mode 2026-10-01.", detected_pattern: "wrong_date" });
+    expect(result.forKyle).toEqual({ rejected: [1], unverified: [] });
+    expect(result.verdicts).toMatchObject({ supported: 1, wrong_date: 1 });
+    expect(result.rejectedByPattern).toEqual({ wrong_date: 1 });
+  });
+
+  it("retries an outage once, then marks the claims unverified", async () => {
+    let outages = 1;
+    const once = extractModel({ Changelog: twoInWindow }, { verify: (r) => (outages-- > 0 ? { ok: false, reason: "unavailable" } : supportAll(r)) });
+    const recovered = await run(once);
+    expect(once.verifies).toHaveLength(2);
+    expect(recovered.verdicts).toMatchObject({ supported: 2, unverified: 0 });
+
+    const down = extractModel({ Changelog: twoInWindow }, { verify: () => ({ ok: false, reason: "unavailable" }) });
+    const result = await run(down);
+    expect(down.verifies).toHaveLength(2);
+    expect(result.forKyle).toEqual({ rejected: [], unverified: [0, 1] });
+    expect(result.pages[0].parts[0].verifyGap).toBe("unavailable");
+  });
+
+  it("does not retry any other verifier failure", async () => {
+    const extract = extractModel({ Changelog: twoInWindow }, { verify: () => ({ ok: true, inputTokens: 800, outputTokens: 10, input: {} }) });
+    const result = await run(extract);
+    expect(extract.verifies).toHaveLength(1);
+    expect(result.pages[0].parts[0].verifyGap).toBe("malformed");
+    expect(result.verdicts.unverified).toBe(2);
+  });
+
+  it("counts verdicts it could not use", async () => {
+    const extract = extractModel(
+      { Changelog: twoInWindow },
+      { verify: (r) => { const res = supportAll(r); if (res.ok) (res.input as { verdicts: unknown[] }).verdicts.push({ claim_id: 9, verdict: "supported", reason: "x", detected_pattern: null }); return res; } },
+    );
+    const result = await run(extract);
+    expect(result.verifierProblems).toBe(1);
+    expect(result.verdicts.supported).toBe(2);
+  });
+
+  it("marks claims unverified, never supported, when the check could pass the cap", async () => {
+    // Both pages fit under $0.0224 (worst case about $0.006 each after the loop's $0.016), but the
+    // feed then costs $0.004, which leaves less than a verifier call's worst case (about $0.0034).
+    const extract = extractModel({ Changelog: twoInWindow, Notes: { ok: true, inputTokens: 30_000, outputTokens: 2000, input: { claims: [] } } });
+    const result = await run(extract, { runSpendCapUsd: 0.0224, extractReserveUsd: 0, maxOutputTokens: 100 });
+    expect(extract.requests).toHaveLength(2);
+    expect(extract.verifies).toHaveLength(0);
+    expect(result.forKyle.unverified).toEqual([0, 1]);
+    expect(result.pages[0].parts[0].verifyGap).toBe("skipped_at_spend_cap");
+    expect(result.claims[0].verification?.reason).toContain("spend cap");
+    expect(result.totalSpentUsd).toBeLessThanOrEqual(0.0224);
+  });
+
+  it("keeps the verifier's reserve out of the loop and extraction", async () => {
+    const loop = loopModel();
+    // Cap $0.8 = extraction $0.3 + verifier $0.5: the loop gets nothing.
+    const result = await runBrief({
+      turnCaller: loop.caller,
+      toolCaller: extractModel().caller,
+      settings: { ...SETTINGS, runSpendCapUsd: 0.8, verifyReserveUsd: 0.5 },
+      window: WINDOW,
+      fetcher: web,
+      sources: SOURCES,
+    });
+    expect(loop.requests).toHaveLength(0);
+    expect(result.agent.outcome).toBe("stopped_at_spend_cap");
+
+    // With the loop's spend fixed, a verifier reserve that leaves extraction too little skips extraction.
+    const extract = extractModel();
+    const skipped = await runBrief({
+      turnCaller: loopModel().caller,
+      toolCaller: extract.caller,
+      settings: { ...SETTINGS, runSpendCapUsd: 0.518, extractReserveUsd: 0, verifyReserveUsd: 0.5, maxOutputTokens: 100 },
+      window: WINDOW,
+      fetcher: web,
+      sources: SOURCES,
+    });
+    expect(extract.requests).toHaveLength(0);
+    expect(skipped.extractionGaps.map((g) => g.reason)).toEqual(["skipped_at_spend_cap", "skipped_at_spend_cap"]);
+  });
+});
+
 describe("long feeds", () => {
   const item = (i: number) =>
     `<item><title>Pundit note ${i}</title><pubDate>Mon, 30 Nov 2026 10:00:00 GMT</pubDate><description>${"z".repeat(1500)}</description></item>`;
@@ -194,6 +494,7 @@ describe("long feeds", () => {
   it("gives a feed more room than a page, and extracts it in page-sized parts", async () => {
     const extract = extractModel();
     const run = await runBrief({ turnCaller: loopModel().caller, toolCaller: extract.caller, settings: SETTINGS, window: WINDOW, fetcher: feedWeb, sources: SOURCES });
+    // First tries only: each part's made-up claim fails its check and is sent back once, separately.
     const punditCalls = extract.requests.filter((r) => r.user.includes("Pundit note"));
     // About 77,000 characters of feed: more than one page, less than the feed ceiling.
     expect(punditCalls.length).toBe(3);
@@ -324,8 +625,10 @@ describe("summarise", () => {
     const text = summarise(run);
     expect(text).toContain("Claims: 1 in the window, 1 undated, 1 outside it");
     expect(text).toContain("Sources not read: quiet-co");
-    expect(text).toContain("excerpt_not_in_source 1");
-    expect(text).not.toMatch(/Acme|500 rows|acme-log: read/);
+    expect(text).toContain("Claims set aside: dropped_on_retry 1");
+    expect(text).toContain("Verifier: 1 supported, 0 overstated, 0 wrong date, 0 not supported, 0 unverified; unusable verdicts 0");
+    expect(text).toContain("For Kyle: 0 rejected, 0 unverified");
+    expect(text).not.toMatch(/Acme|500 rows|acme-log: read|The page says so/);
   });
 });
 

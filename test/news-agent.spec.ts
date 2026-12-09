@@ -35,8 +35,11 @@ const SETTINGS: AgentSettings = {
   loopPrices: { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.1 },
   extractModel: "extract-model-from-settings",
   extractPrices: { input: 0.1, output: 0.5, cacheWrite: 0.125, cacheRead: 0.01 },
+  verifyModel: "verify-model",
+  verifyPrices: { input: 0.1, output: 0.5, cacheWrite: 0.125, cacheRead: 0.01 },
   runSpendCapUsd: 1.5,
   extractReserveUsd: 0.3,
+  verifyReserveUsd: 0,
   maxModelCalls: 20,
   maxOutputTokens: 4000,
 };
