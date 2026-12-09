@@ -12,17 +12,19 @@
  * repository's job results and never be printed or committed here.
  *
  * Optional: WINDOW_FROM and WINDOW_TO (YYYY-MM-DD) to cover other days than
- * the last seven.
+ * the last seven. INTERESTS_FILE: a text file of what Kyle wants the front
+ * page to favour, kept in the private news-brief repository; without it, the
+ * front page uses a general reader.
  *
  * Build and run: npm run news-brief:build && node dist/news-brief.mjs
  */
 
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderBrief } from "../src/news/render";
 import { parseWindow, runBrief, summarise, type BriefRun } from "../src/news/run";
 import { NEWS_AGENT_SETTINGS } from "../src/news/settings";
-import { callAgentTurn, callTool } from "../src/provider";
+import { callAgentTurn, callModel, callTool } from "../src/provider";
 
 const key = process.env.NEWS_AGENT_API_KEY ?? "";
 if (key === "") {
@@ -36,11 +38,17 @@ if (!parsed.ok) {
   process.exit(1);
 }
 
+const interestsFile = process.env.INTERESTS_FILE ?? "";
+const interests = interestsFile !== "" && existsSync(interestsFile) ? readFileSync(interestsFile, "utf8").trim() : "";
+if (interestsFile !== "" && interests === "") console.log("The interests file was not found or is empty; the front page uses a general reader.");
+
 let run: BriefRun;
 try {
   run = await runBrief({
     turnCaller: (request) => callAgentTurn(key, request),
     toolCaller: (request) => callTool(key, request),
+    modelCaller: (request) => callModel(key, request),
+    interests,
     settings: NEWS_AGENT_SETTINGS,
     window: parsed.window,
   });

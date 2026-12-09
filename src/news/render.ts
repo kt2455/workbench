@@ -8,12 +8,17 @@
  * cover sheet on top, with the folders sorted and the problems flagged.
  *
  * What goes where:
- *   - "Needs your eye" first: claims the verifier rejected, with its reason and
+ *   - The front page, when the drafter (src/news/draft.ts) wrote one: top
+ *     stories, marketing vs. reality, worth a skim, and any disagreements.
+ *     Every item lists the checked claims it rests on, with links, so its
+ *     sentences can be checked against them.
+ *   - "Needs your eye": claims the verifier rejected, with its reason and
  *     the supporting words, then claims it could not check. These are the ones
  *     to look at before trusting the brief (CCA-19's escalation rule).
  *   - "Coverage gaps": sources not read, failed fetches, parts not extracted.
  *   - This week's claims, by kind of source (changelogs, company blogs,
- *     commentary), then by source, newest first. Commentary is labelled, never
+ *     trade press, commentary), then by source, newest first, folded away
+ *     under the front page when there is one. Commentary is labelled, never
  *     mixed with announcements (CCA-22).
  *   - Undated claims, folded away: they may or may not be this week's.
  *
@@ -30,6 +35,7 @@ import { SOURCES, type Source, type SourceGroup } from "./sources";
 const GROUPS: Array<{ group: SourceGroup; heading: string }> = [
   { group: "changelog", heading: "Changelogs" },
   { group: "company", heading: "Company blogs" },
+  { group: "trade_press", heading: "Industry news (trade press)" },
   { group: "commentary", heading: "Commentary (opinion and analysis, not announcements)" },
 ];
 
@@ -116,6 +122,15 @@ export function renderBrief(run: BriefRun, options: { sources?: readonly Source[
   const unverified = run.forKyle?.unverified.map((i) => run.claims[i]) ?? [];
   const shown = inWindow.filter((c) => !verified || c.verification?.verdict === "supported");
   const sourcesRead = sources.length - run.sourcesNotRead.length;
+  const draft = run.draft ?? null;
+  const featured = new Set(draft?.marketingVsReality.map((m) => m.claim) ?? []);
+  const LABEL_WORDS: Record<string, string> = { reported: "reported by ", commentary: "commentary, " };
+  /** A claim under a front-page item: date, the claim, and who said it, with the label when it is not an announcement. */
+  const evidence = (ref: number) => {
+    const c = run.claims[ref];
+    const date = c.published_date ? `**${shortDate(c.published_date)}** ` : "";
+    return `${date}${escapeText(c.claim)} (${LABEL_WORDS[c.label] ?? ""}${link(name(c.source_id), c.source_url)})`;
+  };
 
   const out: string[] = [];
   out.push(`# AI news brief: ${longDate(run.window.from)} to ${longDate(run.window.to)}`);
@@ -129,7 +144,9 @@ export function renderBrief(run: BriefRun, options: { sources?: readonly Source[
   out.push(meta.join(" · "));
   out.push("");
   out.push(
-    verified
+    draft
+      ? "The front page was chosen and written by a model working only from claims a second reader had checked against their sources. Under each item are the claims it rests on, with links. The full list is folded away at the bottom."
+      : verified
       ? "First version: each claim is one fact taken from its source and checked against that source by a second reader. Nothing is summarised or merged yet, so the same news can appear under several sources."
       : "First version: each claim is one fact taken from its source. **This run is from before the verifier was added, so no claim here has been checked.** Nothing is summarised or merged yet, so the same news can appear under several sources.",
   );
@@ -140,17 +157,74 @@ export function renderBrief(run: BriefRun, options: { sources?: readonly Source[
     out.push("");
   }
 
-  if (verified) {
-    out.push(`## Needs your eye (${rejected.length + unverified.length})`);
+  if (verified && !draft && run.draftGap && run.draftGap !== "no_caller") {
+    out.push(`The front page could not be written this run (${escapeText(run.draftGap.replace(/_/g, " "))}), so only the full list follows.`);
     out.push("");
-    if (rejected.length === 0 && unverified.length === 0) {
-      out.push("Nothing: the verifier supported every claim from this week.");
+  }
+
+  if (draft) {
+    out.push(`## Top stories`);
+    out.push("");
+    if (draft.topStories.length === 0) {
+      out.push("None this week.");
       out.push("");
     }
-    if (rejected.length > 0) {
-      out.push(`The verifier rejected ${plural(rejected.length, "claim")}. They are left out below. Each shows why, and the words the claim was based on.`);
+    draft.topStories.forEach((story, i) => {
+      out.push(`### ${i + 1}. ${escapeText(story.headline)}`);
       out.push("");
-      for (const c of [...rejected].sort(byDateDesc)) {
+      if (story.whyItMatters) out.push(escapeText(story.whyItMatters));
+      if (story.interest) out.push(`For you: ${escapeText(story.interest)}.`);
+      out.push("");
+      for (const ref of story.claims) out.push(`- ${evidence(ref)}`);
+      out.push("");
+    });
+    if (draft.marketingVsReality.length > 0) {
+      out.push(`## Marketing vs. reality`);
+      out.push("");
+      for (const m of draft.marketingVsReality) {
+        const c = run.claims[m.claim];
+        const v = c.verification;
+        out.push(`- **Claimed:** ${escapeText(c.claim)} (${link(name(c.source_id), c.source_url)})`);
+        out.push(`  - **The page says:** "${escapeText(c.excerpt)}"`);
+        if (v?.reason) out.push(`  - Checker: ${escapeText(v.reason)}`);
+        if (m.whyItMatters) out.push(`  - Why it matters: ${escapeText(m.whyItMatters)}`);
+      }
+      out.push("");
+    }
+    if (draft.worthASkim.length > 0) {
+      out.push(`## Worth a skim`);
+      out.push("");
+      for (const item of draft.worthASkim) {
+        const links = item.claims.map((ref) => link(name(run.claims[ref].source_id), run.claims[ref].source_url));
+        out.push(`- ${escapeText(item.line)} (${[...new Set(links)].join(", ")})`);
+      }
+      out.push("");
+    }
+    if (draft.disagreements.length > 0) {
+      out.push(`## Sources disagree`);
+      out.push("");
+      for (const d of draft.disagreements) {
+        out.push(`- ${escapeText(d.summary)}`);
+        for (const ref of d.claims) out.push(`  - ${evidence(ref)}`);
+      }
+      out.push("");
+    }
+  }
+
+  const unfeatured = rejected.filter((c) => !featured.has(run.claims.indexOf(c)));
+  if (verified) {
+    out.push(`## Needs your eye (${unfeatured.length + unverified.length})`);
+    out.push("");
+    if (unfeatured.length === 0 && unverified.length === 0) {
+      out.push(featured.size > 0 ? "Nothing beyond the marketing vs. reality items above." : "Nothing: the verifier supported every claim from this week.");
+      out.push("");
+    }
+    if (unfeatured.length > 0) {
+      out.push(
+        `The verifier rejected ${plural(unfeatured.length, featured.size > 0 ? "other claim" : "claim")}. They are left out below. Each shows why, and the words the claim was based on.`,
+      );
+      out.push("");
+      for (const c of [...unfeatured].sort(byDateDesc)) {
         const v = c.verification!;
         const kind = v.detected_pattern ? ` (${PATTERN_WORDS[v.detected_pattern] ?? escapeText(v.detected_pattern)})` : "";
         out.push(`- **${VERDICT_WORDS[v.verdict] ?? escapeText(v.verdict)}${kind}:** ${escapeText(c.claim)} (${link(name(c.source_id), c.source_url)})`);
@@ -188,10 +262,20 @@ export function renderBrief(run: BriefRun, options: { sources?: readonly Source[
     out.push("");
   }
 
+  // Under a front page, the full list is folded away, one heading level down.
+  const h2 = draft ? "###" : "##";
+  const h3 = draft ? "####" : "###";
+  if (draft) {
+    out.push(`## All checked claims (${shown.length})`);
+    out.push("");
+    out.push("<details>");
+    out.push("<summary>Open the full list, by kind of source and source</summary>");
+    out.push("");
+  }
   for (const { group, heading } of GROUPS) {
     const groupSources = sources.filter((s) => s.group === group);
     const claims = shown.filter((c) => byId.get(c.source_id)?.group === group);
-    out.push(`## ${heading} (${claims.length})`);
+    out.push(`${h2} ${heading} (${claims.length})`);
     out.push("");
     if (claims.length === 0) {
       out.push("No claims from this week.");
@@ -201,11 +285,16 @@ export function renderBrief(run: BriefRun, options: { sources?: readonly Source[
     for (const source of groupSources) {
       const own = claims.filter((c) => c.source_id === source.id).sort(byDateDesc);
       if (own.length === 0) continue;
-      out.push(`### ${escapeText(source.name)} (${own.length})`);
+      out.push(`${h3} ${escapeText(source.name)} (${own.length})`);
       out.push("");
       for (const c of own) out.push(claimLine(c));
       out.push("");
     }
+  }
+
+  if (draft) {
+    out.push("</details>");
+    out.push("");
   }
 
   if (undated.length > 0) {
@@ -236,7 +325,9 @@ export function renderBrief(run: BriefRun, options: { sources?: readonly Source[
 
   out.push("---");
   out.push("");
-  const verifyCost = run.verifySpentUsd !== undefined ? `, checking $${run.verifySpentUsd.toFixed(2)}` : "";
+  const verifyCost =
+    (run.verifySpentUsd !== undefined ? `, checking $${run.verifySpentUsd.toFixed(2)}` : "") +
+    (run.draftSpentUsd ? `, front page $${run.draftSpentUsd.toFixed(2)}` : "");
   out.push(
     `${plural(outside, "claim")} from outside these dates left out. Cost: research $${run.agent.spentUsd.toFixed(2)}, extraction $${run.extractSpentUsd.toFixed(2)}${verifyCost}.`,
   );

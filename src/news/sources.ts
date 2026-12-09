@@ -19,10 +19,19 @@
  * 2026-12-08 after the first two runs: claude-code, gemini-api, latent-space and
  * import-ai. A wrong one
  * shows up as a coverage gap, not as a silent miss.
+ *
+ * Two trade-press sources were added on 2026-12-09, when Kyle named the AI
+ * consulting and services industry, and deals in it, as things he wants in the
+ * brief. None of the first 13 covers them. Both pages list dated articles; the
+ * addresses were checked by fetching them that day.
  */
 
-/** Groups decide labelling: changelogs and company blogs are "announced", the rest "commentary". */
-export type SourceGroup = "changelog" | "company" | "commentary";
+/**
+ * Groups decide labelling: changelogs and company blogs are "announced",
+ * trade press is "reported" (a journalist's account of someone else's news),
+ * and commentary is "commentary".
+ */
+export type SourceGroup = "changelog" | "company" | "trade_press" | "commentary";
 
 export interface Source {
   id: string;
@@ -105,7 +114,24 @@ export const SOURCES: readonly Source[] = [
     start: "https://blog.cloudflare.com/tag/ai/rss/",
     allow: ["https://blog.cloudflare.com/"],
   },
-  // C. Commentary
+  // C. Industry news (trade press)
+  {
+    id: "consulting-deals",
+    name: "Consulting.us: M&A in consulting",
+    group: "trade_press",
+    // Every consulting deal, not only AI ones. The report step picks what matters.
+    start: "https://www.consulting.us/news/consulting/ma-in-consulting",
+    allow: ["https://www.consulting.us/news/"],
+  },
+  {
+    id: "consulting-ai",
+    name: "Consultancy.uk: AI and GenAI",
+    group: "trade_press",
+    // UK and European consulting news about AI: firms' AI services, partnerships and research.
+    start: "https://www.consultancy.uk/news/expertise/ai-genai",
+    allow: ["https://www.consultancy.uk/news/"],
+  },
+  // D. Commentary
   {
     id: "simon-willison",
     name: "Simon Willison's Weblog",

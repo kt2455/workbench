@@ -64,8 +64,12 @@ function run(over: Partial<BriefRun> = {}): BriefRun {
     rejectedByPattern: { plan_as_fact: 1 },
     verifierProblems: 0,
     forKyle: { rejected: [2], unverified: [3] },
+    draft: null,
+    draftGap: "no_caller",
+    draftChecks: { badCitations: 0, itemsDropped: 0, claimsLeftOut: 0 },
     extractSpentUsd: 0.05,
     verifySpentUsd: 0.02,
+    draftSpentUsd: 0,
     totalSpentUsd: 0.97,
     ...over,
   };
@@ -178,5 +182,72 @@ describe("page text cannot format the brief", () => {
     const text = renderBrief(run({ claims: [hostile], forKyle: { rejected: [], unverified: [] } }), { sources: SOURCES });
     expect(text).not.toContain("![tracker]");
     expect(text).not.toContain("<script>");
+  });
+});
+
+describe("the front page", () => {
+  const withDraft = run({
+    draft: {
+      topStories: [{ headline: "Acme exports grow [big]", whyItMatters: "Bigger exports help.", interest: "Acme tools", claims: [0, 5] }],
+      marketingVsReality: [{ claim: 2, whyItMatters: "A test is not a launch." }],
+      worthASkim: [{ line: "Acme dark mode is out.", claims: [1] }],
+      disagreements: [{ summary: "Acme and Pundit differ on exports.", claims: [0, 5] }],
+    },
+    draftGap: null,
+    draftSpentUsd: 0.03,
+  });
+  const text = renderBrief(withDraft, { sources: SOURCES });
+
+  it("puts the top stories first, each with the claims it rests on", () => {
+    expect(text.indexOf("## Top stories")).toBeLessThan(text.indexOf("## Needs your eye"));
+    const top = sectionOf(text, "## Top stories");
+    expect(top).toContain("### 1. Acme exports grow \\[big\\]\n\nBigger exports help.\nFor you: Acme tools.");
+    expect(top).toContain("- **30 Nov** Acme exports reach 500 rows. ([Acme changelog](https://acme.example/changelog))");
+    expect(top).toContain("- **1 Dec** Acme exports matter less than you think. (commentary, [Pundit notes](https://pundit.example/feed))");
+  });
+
+  it("shows marketing vs. reality with the page's own words, and leaves those out of Needs your eye", () => {
+    const mvr = sectionOf(text, "## Marketing vs. reality");
+    expect(mvr).toContain("- **Claimed:** Acme Linux app is available.");
+    expect(mvr).toContain('  - **The page says:** "A Linux app is in private testing."');
+    expect(mvr).toContain("  - Checker: The page says private testing.");
+    expect(mvr).toContain("  - Why it matters: A test is not a launch.");
+    const eye = sectionOf(text, "## Needs your eye (1)");
+    expect(eye).not.toContain("Linux");
+    expect(eye).toContain("Acme pricing changed.");
+  });
+
+  it("lists items to skim and disagreements with their sources", () => {
+    expect(sectionOf(text, "## Worth a skim")).toContain("- Acme dark mode is out. ([Acme changelog](https://acme.example/changelog))");
+    const disagree = sectionOf(text, "## Sources disagree");
+    expect(disagree).toContain("- Acme and Pundit differ on exports.");
+    expect(disagree).toContain("  - **30 Nov** Acme exports reach 500 rows.");
+  });
+
+  it("folds the full list away under the front page", () => {
+    const all = sectionOf(text, "## All checked claims (3)");
+    expect(all).toContain("<details>\n<summary>Open the full list, by kind of source and source</summary>\n\n### Changelogs (2)");
+    expect(all).toContain("#### Acme changelog (2)");
+    expect(text).toContain("The front page was chosen and written by a model");
+    expect(text).toContain(", front page $0.03.");
+  });
+
+  it("escapes what the drafter wrote", () => {
+    const hostile = renderBrief(
+      run({
+        draft: { topStories: [{ headline: "<img src=x> ![t](https://evil.example/p.png)", whyItMatters: "**loud**", interest: "", claims: [0] }], marketingVsReality: [], worthASkim: [], disagreements: [] },
+        draftGap: null,
+      }),
+      { sources: SOURCES },
+    );
+    expect(hostile).not.toContain("<img");
+    expect(hostile).not.toContain("![t]");
+    expect(hostile).toContain("\\*\\*loud\\*\\*");
+  });
+
+  it("says when the front page could not be written", () => {
+    const failed = renderBrief(run({ draft: null, draftGap: "truncated" }), { sources: SOURCES });
+    expect(failed).toContain("The front page could not be written this run (truncated), so only the full list follows.");
+    expect(failed).toContain("## Changelogs (2)");
   });
 });

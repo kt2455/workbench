@@ -13,6 +13,7 @@ changes, a new card is written and numbered. Nobody scribbles on the old one.
 | `tells-checker/v3.md` | v2 with explicit tests instead of "when unsure, leave it out". Not in use: scored in `testset/score-v3.md`, and its decision rule sent v2 back into use. Frozen. |
 | `news-claims/v1.md` | The news brief agent's claim extractor (Phase 5, CCA-18). Fills in the `record_claims` tool for one source page. Draft: not yet run or scored. |
 | `news-agent/v1.md` | The news brief agent's research loop (Phase 5, CCA-12). Decides which allowlisted pages to open with `fetch_page`. Draft: not yet run. |
+| `news-draft/v1.md` | The news brief's front page (Phase 5, CCA-21's drafter). Picks top stories, marketing vs. reality and items to skim from checked claims only, replying in a fixed JSON shape. Draft: not yet run. |
 | `news-verify/v1.md` | The news brief agent's verifier (Phase 5, CCA-19). Fills in the `record_verdicts` tool for the in-window claims from one part of a page. Draft: not yet run or scored. |
 
 The version in use, and the kinds of tell it may report, are set in `src/prompt.ts`.
@@ -196,3 +197,15 @@ and unverified claims go on the list for Kyle.
 The extractor's retry (also CCA-19) does not change `news-claims/v1.md`. The failed
 output and its errors go in the user message after the source, between
 `<previous_attempt>` and `</previous_attempt>`, built in `src/news/claims.ts`.
+
+## Status of news-draft v1
+
+Written on 2026-12-09, when Kyle asked for a short report on top of the full claim
+list. Not yet run, so still a draft. It gets three blocks in the user message, built
+in `src/news/draft.ts`: Kyle's interests (from `interests.md` in the private
+news-brief repository, so they are not in this public repository), the claims the
+verifier supported, and the claims it caught. It never sees page text. Its example is
+invented. What the code does around it: every cited number must be one it was shown,
+an item citing none is dropped, a disagreement needs two claims, and text and lists
+are cut to the limits the prompt states. The brief shows each item's claims under it,
+so a sentence of judgment that slips in a new fact can be spotted.

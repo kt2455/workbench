@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { ITEM_END, MAX_FEED_CHARS, MAX_PAGE_CHARS, type Fetcher } from "../src/news/fetch-page";
-import { CONTINUED, lastWeek, parseWindow, placeInWindow, runBrief, splitForExtraction, summarise } from "../src/news/run";
+import { CONTINUED, DEFAULT_INTERESTS, lastWeek, parseWindow, placeInWindow, runBrief, splitForExtraction, summarise } from "../src/news/run";
 import type { AgentSettings } from "../src/news/settings";
 import type { Source } from "../src/news/sources";
-import type { AgentTurnRequest, AgentTurnResult, ToolRequest, ToolResult } from "../src/provider";
+import type { AgentTurnRequest, AgentTurnResult, ModelRequest, ModelResult, ToolRequest, ToolResult } from "../src/provider";
 
 // Invented sources on reserved example domains. Nothing real is contacted.
 const SOURCES: Source[] = [
@@ -22,6 +22,9 @@ const SETTINGS: AgentSettings = {
   runSpendCapUsd: 1.5,
   extractReserveUsd: 0.3,
   verifyReserveUsd: 0,
+  draftModel: "draft-model",
+  draftPrices: { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.1 },
+  draftReserveUsd: 0,
   maxModelCalls: 10,
   maxOutputTokens: 4000,
 };
@@ -478,6 +481,138 @@ describe("the verifier (CCA-19)", () => {
     });
     expect(extract.requests).toHaveLength(0);
     expect(skipped.extractionGaps.map((g) => g.reason)).toEqual(["skipped_at_spend_cap", "skipped_at_spend_cap"]);
+  });
+});
+
+describe("the front page (drafter)", () => {
+  const twoInWindow: ToolResult = {
+    ok: true,
+    inputTokens: 2000,
+    outputTokens: 300,
+    input: {
+      claims: [
+        { claim: "Acme exports reach 500 rows.", excerpt: "Added: Acme exports now reach 500 rows.", published_date: "2026-11-30", category: "release", other_detail: null },
+        { claim: "Acme added dark mode this week.", excerpt: "Added: Acme dark mode.", published_date: "2026-11-30", category: "release", other_detail: null },
+        { claim: "Acme dark mode is old news.", excerpt: "Added: Acme dark mode.", published_date: "2026-10-01", category: "release", other_detail: null },
+      ],
+    },
+  };
+  const rejectSecond = (r: ToolRequest) =>
+    supportAll(r, (_line, id) =>
+      id === 2 ? { claim_id: 2, verdict: "overstated", reason: "The page gives no date for dark mode.", detected_pattern: "other" } : undefined,
+    );
+  function drafter(reply: ModelResult) {
+    const requests: ModelRequest[] = [];
+    return {
+      requests,
+      caller: async (request: ModelRequest): Promise<ModelResult> => {
+        requests.push(request);
+        return reply;
+      },
+    };
+  }
+  const page = (value: unknown): ModelResult => ({ ok: true, text: JSON.stringify(value), inputTokens: 5000, outputTokens: 1000 });
+  const run = (extract: ReturnType<typeof extractModel>, draft?: ReturnType<typeof drafter>, settings: Partial<AgentSettings> = {}, interests?: string) =>
+    runBrief({
+      turnCaller: loopModel().caller,
+      toolCaller: extract.caller,
+      modelCaller: draft?.caller,
+      interests,
+      settings: { ...SETTINGS, ...settings },
+      window: WINDOW,
+      fetcher: web,
+      sources: SOURCES,
+    });
+
+  it("shows the drafter only supported claims from this week, and the caught ones apart", async () => {
+    const draft = drafter(page({ top_stories: [], marketing_vs_reality: [], worth_a_skim: [], disagreements: [] }));
+    await run(extractModel({ Changelog: twoInWindow }, { verify: rejectSecond }), draft, {}, "Acme news.");
+    expect(draft.requests).toHaveLength(1);
+    const { user, model } = draft.requests[0];
+    expect(model).toBe("draft-model");
+    expect(user).toContain("<interests>\nAcme news.\n</interests>");
+    const claimsBlock = user.slice(user.indexOf("<claims>"), user.indexOf("</claims>"));
+    expect(claimsBlock).toContain("1 | 2026-11-30 | announced | Acme changelog | Acme exports reach 500 rows.");
+    // Rejected, outside the window and undated claims are not among the checked claims.
+    expect(claimsBlock).not.toMatch(/this week|old news|Acme says/);
+    expect(user.slice(user.indexOf("<caught>"))).toContain("1 | overstated (other) | Acme changelog | claimed: Acme added dark mode this week.");
+  });
+
+  it("keeps the checked front page, cited by position in the claim list", async () => {
+    const draft = drafter(
+      page({
+        top_stories: [{ headline: "Acme exports grow", why_it_matters: "Bigger exports.", interest: "Acme", claim_ids: [1, 7] }],
+        marketing_vs_reality: [{ caught_id: 1, why_it_matters: "Dates matter." }],
+        worth_a_skim: [],
+        disagreements: [],
+      }),
+    );
+    const result = await run(extractModel({ Changelog: twoInWindow }, { verify: rejectSecond }), draft);
+    expect(result.draft).toEqual({
+      topStories: [{ headline: "Acme exports grow", whyItMatters: "Bigger exports.", interest: "Acme", claims: [0] }],
+      marketingVsReality: [{ claim: 1, whyItMatters: "Dates matter." }],
+      worthASkim: [],
+      disagreements: [],
+    });
+    expect(result.draftChecks).toEqual({ badCitations: 1, itemsDropped: 0, claimsLeftOut: 0 });
+    expect(result.draftGap).toBeNull();
+    // 5000 × $2 + 1000 × $10 per million = $0.02.
+    expect(result.draftSpentUsd).toBeCloseTo(0.02, 6);
+    expect(summarise(result)).toContain("Front page: 1 top stories, 1 marketing vs. reality, 0 to skim, 0 disagreements; citations dropped 1, items dropped 0");
+  });
+
+  it("uses a general reader when no interests are given", async () => {
+    const draft = drafter(page({ top_stories: [], marketing_vs_reality: [], worth_a_skim: [], disagreements: [] }));
+    await run(extractModel({ Changelog: twoInWindow }), draft, {}, "  ");
+    expect(draft.requests[0].user).toContain(`<interests>\n${DEFAULT_INTERESTS}\n</interests>`);
+  });
+
+  it("writes no front page without a caller, or when nothing was checked", async () => {
+    expect((await run(extractModel({ Changelog: twoInWindow }))).draftGap).toBe("no_caller");
+    const draft = drafter(page({}));
+    const none = await run(extractModel({ Changelog: twoInWindow }, { verify: () => ({ ok: false, reason: "unavailable" }) }), draft);
+    expect(draft.requests).toHaveLength(0);
+    expect(none.draftGap).toBe("no_checked_claims");
+    expect(none.draft).toBeNull();
+  });
+
+  it("records a failed front page and keeps the rest of the run", async () => {
+    const result = await run(extractModel({ Changelog: twoInWindow }), drafter({ ok: false, reason: "truncated", inputTokens: 5000, outputTokens: 12_000 }));
+    expect(result.draft).toBeNull();
+    expect(result.draftGap).toBe("truncated");
+    expect(result.claims.length).toBeGreaterThan(0);
+    expect(result.draftSpentUsd).toBeCloseTo(0.13, 6);
+  });
+
+  it("skips the front page when its worst case could pass the cap", async () => {
+    // The loop spends $0.016 and the rest well under a cent each; the front page's worst case is about $0.125.
+    const draft = drafter(page({}));
+    const result = await run(extractModel({ Changelog: twoInWindow }), draft, { runSpendCapUsd: 0.1, extractReserveUsd: 0, maxOutputTokens: 100 });
+    expect(draft.requests).toHaveLength(0);
+    expect(result.draftGap).toBe("skipped_at_spend_cap");
+    expect(result.verdicts.supported).toBeGreaterThan(0);
+    expect(result.totalSpentUsd).toBeLessThanOrEqual(0.1);
+  });
+
+  it("keeps the drafter's reserve out of the loop, extraction and verifier", async () => {
+    const loop = loopModel();
+    const result = await runBrief({
+      turnCaller: loop.caller,
+      toolCaller: extractModel().caller,
+      settings: { ...SETTINGS, runSpendCapUsd: 0.8, draftReserveUsd: 0.5 },
+      window: WINDOW,
+      fetcher: web,
+      sources: SOURCES,
+    });
+    expect(loop.requests).toHaveLength(0);
+    expect(result.agent.outcome).toBe("stopped_at_spend_cap");
+
+    // A reserve that leaves the verifier too little: claims are unverified, never supported.
+    // The feed costs $0.004, which leaves less than a verifier call's worst case (about $0.0034) under $0.0225.
+    const extract = extractModel({ Changelog: twoInWindow, Notes: { ok: true, inputTokens: 30_000, outputTokens: 2000, input: { claims: [] } } });
+    const checked = await run(extract, undefined, { runSpendCapUsd: 0.5225, extractReserveUsd: 0, draftReserveUsd: 0.5, maxOutputTokens: 100 });
+    expect(extract.verifies).toHaveLength(0);
+    expect(checked.verdicts.unverified).toBe(2);
   });
 });
 

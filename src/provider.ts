@@ -23,6 +23,8 @@ export interface ModelRequest {
   maxOutputTokens: number;
   /** When given, the reply must be JSON of this shape. */
   jsonSchema?: Record<string, unknown>;
+  /** How long to wait for the reply. Defaults to 25 seconds, because a visitor is waiting. */
+  timeoutMs?: number;
 }
 
 export type ModelResult =
@@ -42,7 +44,7 @@ export async function callModel(apiKey: string, request: ModelRequest): Promise<
   try {
     const client = new Anthropic({
       apiKey,
-      timeout: TIMEOUT_MS,
+      timeout: request.timeoutMs ?? TIMEOUT_MS,
       // No automatic second attempt: a retry is a second charge, and the caller
       // has a cheaper fallback.
       maxRetries: 0,
