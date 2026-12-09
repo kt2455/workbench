@@ -202,8 +202,8 @@ output and its errors go in the user message after the source, between
 ## Status of news-draft v1
 
 Written on 2026-12-09, when Kyle asked for a short report on top of the full claim
-list. Used in run 9 on 2026-12-09, so now frozen; v2 replaced it. It gets three blocks in the user message, built
-in `src/news/draft.ts`: Kyle's interests (from `interests.md` in the private
+list. Used in run 9 on 2026-12-09, so now frozen; v2 replaced it. It gets three
+blocks in the user message, built in `src/news/draft.ts`: Kyle's interests (from `interests.md` in the private
 news-brief repository, so they are not in this public repository), the claims the
 verifier supported, and the claims it caught. It never sees page text. Its example is
 invented. What the code does around it: every cited number must be one it was shown,

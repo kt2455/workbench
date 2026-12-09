@@ -188,14 +188,16 @@ describe("page text cannot format the brief", () => {
 describe("the front page", () => {
   const withDraft = run({
     draft: {
-      topStories: [{
+      topStories: [
+        {
           headline: "Acme exports grow [big]",
           whatHappened: "Acme exports reach 500 rows.",
           soWhat: "Bigger exports help.",
           writingPrompt: "When does an export limit stop mattering?",
           interest: "Acme tools",
           claims: [0, 5],
-        },],
+        },
+      ],
       marketingVsReality: [{ claim: 2, whyItMatters: "A test is not a launch." }],
       worthASkim: [{ line: "Acme dark mode is out.", claims: [1] }],
       disagreements: [{ summary: "Acme and Pundit differ on exports.", claims: [0, 5] }],
@@ -245,7 +247,7 @@ describe("the front page", () => {
   it("escapes what the drafter wrote", () => {
     const hostile = renderBrief(
       run({
-        draft: { topStories: [{ headline: "<img src=x> ![t](https://evil.example/p.png)", whatHappened: "", soWhat: "**loud**", writingPrompt: "<b>x</b>", interest: "", claims: [0] }], marketingVsReality: [], worthASkim: [], disagreements: [] },
+        draft: { topStories: [{ headline: "<img src=x> ![t](https://evil.example/p.png)", whatHappened: "<i>x</i>", soWhat: "**loud**", writingPrompt: "<b>x</b>", interest: "", claims: [0] }], marketingVsReality: [], worthASkim: [], disagreements: [] },
         draftGap: null,
       }),
       { sources: SOURCES },
@@ -254,6 +256,7 @@ describe("the front page", () => {
     expect(hostile).not.toContain("![t]");
     expect(hostile).toContain("\\*\\*loud\\*\\*");
     expect(hostile).not.toContain("<b>");
+    expect(hostile).not.toContain("<i>");
   });
 
   it("says when the front page could not be written", () => {
