@@ -28,6 +28,24 @@
  * is judgment. It was added later on 2026-12-09, inside the same $2.00 cap: the
  * verifier's $0.50 reserve is split, $0.20 for the verifier (run 8 spent $0.06
  * on it) and $0.30 for the drafter (one call; worst case about $0.22).
+ *
+ * Batches (CCA-20): with `useBatches` on, extraction and verification go
+ * through the provider's batch service at half price (`batchPriceFactor`,
+ * checked 2026-12-09 for Haiku 5.5: $0.05 in and $0.25 out per million). The
+ * loop and the drafter do not: the loop is a conversation, and the drafter is
+ * one call that a batch would only delay. Most batches finish within an hour;
+ * the service allows 24. A batch that runs past `batchMaxWaitMinutes` is
+ * cancelled. `batchStopAfterMinutes` counts from the start of the run: after
+ * it, a running batch is cancelled and no new one is sent, so the job ends
+ * inside its 180-minute limit in the news-brief repository (a cancelled batch
+ * gets 5 more minutes of checks, then the front page, at most 5 minutes).
+ *
+ * With batches, a step's calls all start together, and each books its worst
+ * case against the cap before any answer comes back. So fewer parts may fit
+ * than when calls went one at a time and real costs, far below the worst
+ * case, came in as they went. At half price this matters only when the loop
+ * has used nearly all of its share; a part skipped this way is listed as a
+ * gap, as before.
  */
 
 export interface ModelPrices {
@@ -60,6 +78,13 @@ export interface AgentSettings {
   maxModelCalls: number;
   /** Ceiling on each loop reply. */
   maxOutputTokens: number;
+  /** Send extraction and verification through the batch service. */
+  useBatches: boolean;
+  /** What a batched call costs as a share of the normal price. */
+  batchPriceFactor: number;
+  batchPollSeconds: number;
+  batchMaxWaitMinutes: number;
+  batchStopAfterMinutes: number;
 }
 
 export const NEWS_AGENT_SETTINGS: AgentSettings = {
@@ -77,4 +102,9 @@ export const NEWS_AGENT_SETTINGS: AgentSettings = {
   draftReserveUsd: 0.3,
   maxModelCalls: 60,
   maxOutputTokens: 8000,
+  useBatches: true,
+  batchPriceFactor: 0.5,
+  batchPollSeconds: 30,
+  batchMaxWaitMinutes: 60,
+  batchStopAfterMinutes: 120,
 };

@@ -45,6 +45,12 @@ const SETTINGS: AgentSettings = {
   draftReserveUsd: 0,
   maxModelCalls: 20,
   maxOutputTokens: 4000,
+  // One call at a time, at the normal price. The batch tests below switch this on.
+  useBatches: false,
+  batchPriceFactor: 0.5,
+  batchPollSeconds: 30,
+  batchMaxWaitMinutes: 60,
+  batchStopAfterMinutes: 120,
 };
 
 const WINDOW = { from: "2026-11-27", to: "2026-12-03" };

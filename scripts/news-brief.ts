@@ -16,6 +16,10 @@
  * page to favour, kept in the private news-brief repository; without it, the
  * front page uses a general reader.
  *
+ * With batches on (src/news/settings.ts), the job can wait for the batch
+ * service until `batchStopAfterMinutes` after the start, so its time limit in
+ * the news-brief repository must allow for that.
+ *
  * Build and run: npm run news-brief:build && node dist/news-brief.mjs
  */
 
@@ -24,7 +28,7 @@ import { join } from "node:path";
 import { renderBrief } from "../src/news/render";
 import { parseWindow, runBrief, summarise, type BriefRun } from "../src/news/run";
 import { NEWS_AGENT_SETTINGS } from "../src/news/settings";
-import { callAgentTurn, callModel, callTool } from "../src/provider";
+import { batchToolCaller, callAgentTurn, callModel, callTool, type BatchStats, type ToolCaller } from "../src/provider";
 
 const key = process.env.NEWS_AGENT_API_KEY ?? "";
 if (key === "") {
@@ -42,14 +46,28 @@ const interestsFile = process.env.INTERESTS_FILE ?? "";
 const interests = interestsFile !== "" && existsSync(interestsFile) ? readFileSync(interestsFile, "utf8").trim() : "";
 if (interestsFile !== "" && interests === "") console.log("The interests file was not found or is empty; the front page uses a general reader.");
 
+// Extraction and verification go through the batch service at half price when the settings say so (CCA-20).
+const settings = NEWS_AGENT_SETTINGS;
+let toolCaller: ToolCaller = (request) => callTool(key, request);
+let batchStats: BatchStats | null = null;
+if (settings.useBatches) {
+  const batches = batchToolCaller(key, {
+    pollMs: settings.batchPollSeconds * 1000,
+    maxWaitMs: settings.batchMaxWaitMinutes * 60_000,
+    stopAfterMs: settings.batchStopAfterMinutes * 60_000,
+  });
+  toolCaller = batches.caller;
+  batchStats = batches.stats;
+}
+
 let run: BriefRun;
 try {
   run = await runBrief({
     turnCaller: (request) => callAgentTurn(key, request),
-    toolCaller: (request) => callTool(key, request),
+    toolCaller,
     modelCaller: (request) => callModel(key, request),
     interests,
-    settings: NEWS_AGENT_SETTINGS,
+    settings,
     window: parsed.window,
   });
 } catch {
@@ -64,7 +82,10 @@ writeFileSync(join(outDir, "run.json"), `${JSON.stringify(run, null, 2)}\n`);
 // The readable brief. The news-brief job saves it in that private repository.
 writeFileSync(join(outDir, "brief.md"), renderBrief(run, { runDate: new Date().toISOString().slice(0, 10) }));
 
-const summary = summarise(run);
+const batchLine = batchStats
+  ? `Batches: ${batchStats.batches} sent, ${batchStats.requests} requests, ${batchStats.answered} answered, ${batchStats.notAnswered} not answered (${batchStats.maybeCharged} possibly charged); waited ${Math.round(batchStats.waitedMs / 60_000)} min`
+  : "Batches: off";
+const summary = `${summarise(run)}\n${batchLine}`;
 console.log(summary);
 if (process.env.GITHUB_STEP_SUMMARY) {
   appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## News brief run\n\n\`\`\`\n${summary}\n\`\`\`\n`);

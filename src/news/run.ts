@@ -220,6 +220,8 @@ export interface RetryStats {
   claimsDropped: number;
   /** New claims a retry added beyond the ones it was asked to fix. Not kept: a retry only fixes. */
   extraClaimsIgnored: number;
+  /** Calls sent a second time, unchanged, because the first got no answer (an outage, or a batch that ran out of time). */
+  resent: number;
 }
 
 export interface BriefRun {
@@ -309,9 +311,32 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
     retryDelayMs: options.retryDelayMs,
   });
 
+  // With batches on, extraction and verification cost a share of the normal price (src/news/settings.ts).
+  const factor = settings.useBatches ? settings.batchPriceFactor : 1;
   const prices = settings.extractPrices;
-  const worstPage = (EXTRACT_WORST_INPUT_TOKENS * prices.input + EXTRACT_WORST_OUTPUT_TOKENS * prices.output) / 1_000_000;
+  const worstPage = ((EXTRACT_WORST_INPUT_TOKENS * prices.input + EXTRACT_WORST_OUTPUT_TOKENS * prices.output) / 1_000_000) * factor;
   let extractSpent = 0;
+  let verifySpent = 0;
+  /**
+   * The worst cases of calls started but not yet answered. With batches, many
+   * calls are out at once, so each one books its worst case before it starts
+   * and gives it back when its real cost is known. Without batches, calls go
+   * one at a time, as before, and this is never more than one call's worth.
+   */
+  let booked = 0;
+  const book = (worst: number, cap: number): boolean => {
+    if (report.spentUsd + extractSpent + verifySpent + booked + worst > cap) return false;
+    booked += worst;
+    return true;
+  };
+  /** Runs `fn` on every item: all at once with batches, so they share a batch; one at a time without. */
+  const forEach = async <T, R>(items: readonly T[], fn: (item: T, index: number) => Promise<R>): Promise<R[]> => {
+    if (settings.useBatches) return Promise.all(items.map(fn));
+    const out: R[] = [];
+    for (const [i, item] of items.entries()) out.push(await fn(item, i));
+    return out;
+  };
+
   const claims: BriefClaim[] = [];
   const rejectedByReason: BriefRun["rejectedByReason"] = {};
   const extractionGaps: BriefRun["extractionGaps"] = [];
@@ -324,114 +349,150 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
     claimsStillRejected: 0,
     claimsDropped: 0,
     extraClaimsIgnored: 0,
+    resent: 0,
+  };
+
+  /**
+   * Calls the batch caller could not collect an answer for, though the
+   * provider may have answered and charged for them (ToolResult's
+   * `maybeCharged`). Each counts at its worst case and is not sent again.
+   */
+  const maybeCharged = new Set<string>();
+  const toolCaller: ToolCaller = async (request) => {
+    const result = await options.toolCaller(request);
+    if (!result.ok && result.reason === "unavailable" && result.maybeCharged && request.id) maybeCharged.add(request.id);
+    return result;
   };
 
   const briefPages: BriefPage[] = [];
-  const extract = (page: { url: string; text: string }, previous?: PreviousAttempt) =>
-    extractClaims(page, { model: settings.extractModel, caller: options.toolCaller, previous });
-  /** A second call fits only if its worst case stays under extraction's share of the cap. */
-  const retryFits = (page: { url: string; text: string }, previous: PreviousAttempt) =>
-    report.spentUsd +
-      extractSpent +
-      worstCallUsd(CLAIMS_PROMPT.text.length, extractionMessage(page, previous), EXTRACT_WORST_OUTPUT_TOKENS, prices) <=
-    extractCap;
+  /** One call, booked against extraction's share of the cap. Null when it does not fit. */
+  const extract = async (target: { url: string; text: string }, id: string, previous?: PreviousAttempt): Promise<ExtractionResult | null> => {
+    const worst = previous
+      ? worstCallUsd(CLAIMS_PROMPT.text.length, extractionMessage(target, previous), EXTRACT_WORST_OUTPUT_TOKENS, prices) * factor
+      : worstPage;
+    if (!book(worst, extractCap)) return null;
+    const result = await extractClaims(target, { model: settings.extractModel, caller: toolCaller, previous, id });
+    booked -= worst;
+    extractSpent += maybeCharged.has(id) ? worst : costUsd(result, prices) * factor;
+    return result;
+  };
 
+  type Part = { pageIndex: number; partIndex: number; sourceId: string; url: string; label: BriefClaim["label"]; record: BriefPage["parts"][number] };
+  const parts: Part[] = [];
   for (const [pageIndex, page] of report.pages.entries()) {
     const source = byId.get(page.sourceId);
     const label = labelFor(source?.group ?? "commentary");
     const kept: BriefPage = { url: page.url, sourceId: page.sourceId, truncated: page.truncated, parts: [] };
     briefPages.push(kept);
-    for (const [partIndex, part] of splitForExtraction(page.text).entries()) {
-      const record: BriefPage["parts"][number] = { text: part, gap: null, claims: 0, rejected: [], retry: null, retryGap: null, verifyGap: null };
+    for (const [partIndex, text] of splitForExtraction(page.text).entries()) {
+      const record: BriefPage["parts"][number] = { text, gap: null, claims: 0, rejected: [], retry: null, retryGap: null, verifyGap: null };
       kept.parts.push(record);
-      if (report.spentUsd + extractSpent + worstPage > extractCap) {
-        extractionGaps.push({ url: page.url, sourceId: page.sourceId, reason: "skipped_at_spend_cap" });
-        record.gap = "skipped_at_spend_cap";
-        continue;
-      }
-      const target = { url: page.url, text: part };
-      let result: ExtractionResult = await extract(target);
-      extractSpent += costUsd(result, prices);
-
-      // Retry 1: the whole reply was unusable, which a second try can fix.
-      if (!result.ok && (result.reason === "malformed" || result.reason === "no_tool_call")) {
-        const previous: PreviousAttempt = { kind: "call", reason: result.reason };
-        retries.wholeReplies += 1;
-        if (retryFits(target, previous)) {
-          record.retry = "call";
-          retries.calls += 1;
-          result = await extract(target, previous);
-          extractSpent += costUsd(result, prices);
-          if (result.ok) retries.wholeRepliesFixed += 1;
-          else record.retryGap = result.reason;
-        }
-      }
-      if (!result.ok) {
-        extractionGaps.push({ url: page.url, sourceId: page.sourceId, reason: result.reason });
-        record.gap = result.reason;
-        continue;
-      }
-
-      let accepted = result.claims;
-      const rejected = result.rejected;
-      let log: Rejected[] = rejected;
-      let setAside: Rejected[] = rejected;
-
-      // Retry 2: some claims failed checks a second try can fix. Only those go back.
-      // Only once per part, and not after a whole-reply retry, so a part costs at most two calls.
-      const fixable = rejected.filter((r) => FIXABLE_REASONS.includes(r.reason));
-      if (fixable.length > 0 && record.retry === null) {
-        const previous: PreviousAttempt = { kind: "claims", rejected: fixable };
-        if (retryFits(target, previous)) {
-          record.retry = "claims";
-          retries.calls += 1;
-          retries.claimsSentBack += fixable.length;
-          const second = await extract(target, previous);
-          extractSpent += costUsd(second, prices);
-          if (second.ok) {
-            // A "fixed" claim that repeats one already kept is not added twice.
-            const seen = new Set(accepted.map((c) => c.claim));
-            const unseen = second.claims.filter((c) => !seen.has(c.claim));
-            const fresh = unseen.slice(0, fixable.length);
-            retries.extraClaimsIgnored += unseen.length - fresh.length;
-            const stillRejected = second.rejected.map((r): Rejected => ({ ...r, retried: true }));
-            const dropped = Math.max(0, fixable.length - fresh.length - stillRejected.length);
-            retries.claimsFixed += fresh.length;
-            retries.claimsStillRejected += stillRejected.length;
-            retries.claimsDropped += dropped;
-            accepted = [...accepted, ...fresh];
-            // The part keeps both tries in its log; the counts hold only what was finally set aside.
-            log = [...rejected, ...stillRejected];
-            setAside = [...rejected.filter((r) => !FIXABLE_REASONS.includes(r.reason)), ...stillRejected];
-            if (dropped > 0) rejectedByReason.dropped_on_retry = (rejectedByReason.dropped_on_retry ?? 0) + dropped;
-          } else {
-            // The retry itself failed: the first try's rejections stand.
-            retries.claimsStillRejected += fixable.length;
-            record.retryGap = second.reason;
-          }
-        }
-      }
-
-      for (const claim of accepted) {
-        claims.push({
-          ...claim,
-          source_id: page.sourceId,
-          label,
-          window: placeInWindow(claim.published_date, window),
-          page: pageIndex,
-          part: partIndex,
-          verification: null,
-        });
-      }
-      record.claims = accepted.length;
-      record.rejected = log;
-      for (const r of setAside) rejectedByReason[r.reason] = (rejectedByReason[r.reason] ?? 0) + 1;
+      parts.push({ pageIndex, partIndex, sourceId: page.sourceId, url: page.url, label, record });
     }
   }
 
+  /** Extracts one part, with its retries. Returns the claims it keeps; the caller adds them in page order. */
+  const extractPart = async (part: Part): Promise<Claim[]> => {
+    const { record } = part;
+    const target = { url: part.url, text: record.text };
+    const name = `p${part.pageIndex}-${part.partIndex}`;
+    let result = await extract(target, `extract-${name}`);
+    if (result === null) {
+      record.gap = "skipped_at_spend_cap";
+      return [];
+    }
+
+    // An outage, or a batch that did not answer in time: send the same request once more.
+    if (!result.ok && result.reason === "unavailable" && !maybeCharged.has(`extract-${name}`)) {
+      const again = await extract(target, `resend-${name}`);
+      if (again !== null) {
+        retries.resent += 1;
+        result = again;
+      }
+    }
+
+    // Retry 1: the whole reply was unusable, which a second try can fix.
+    if (!result.ok && (result.reason === "malformed" || result.reason === "no_tool_call")) {
+      const previous: PreviousAttempt = { kind: "call", reason: result.reason };
+      retries.wholeReplies += 1;
+      const second = await extract(target, `retry-${name}`, previous);
+      if (second !== null) {
+        record.retry = "call";
+        retries.calls += 1;
+        result = second;
+        if (result.ok) retries.wholeRepliesFixed += 1;
+        else record.retryGap = result.reason;
+      }
+    }
+    if (!result.ok) {
+      record.gap = result.reason;
+      return [];
+    }
+
+    let accepted = result.claims;
+    const rejected = result.rejected;
+    let log: Rejected[] = rejected;
+    let setAside: Rejected[] = rejected;
+
+    // Retry 2: some claims failed checks a second try can fix. Only those go back.
+    // Only once per part, and not after a whole-reply retry, so a part costs at most two calls (three after an outage).
+    const fixable = rejected.filter((r) => FIXABLE_REASONS.includes(r.reason));
+    if (fixable.length > 0 && record.retry === null) {
+      const previous: PreviousAttempt = { kind: "claims", rejected: fixable };
+      const second = await extract(target, `retry-${name}`, previous);
+      if (second !== null) {
+        record.retry = "claims";
+        retries.calls += 1;
+        retries.claimsSentBack += fixable.length;
+        if (second.ok) {
+          // A "fixed" claim that repeats one already kept is not added twice.
+          const seen = new Set(accepted.map((c) => c.claim));
+          const unseen = second.claims.filter((c) => !seen.has(c.claim));
+          const fresh = unseen.slice(0, fixable.length);
+          retries.extraClaimsIgnored += unseen.length - fresh.length;
+          const stillRejected = second.rejected.map((r): Rejected => ({ ...r, retried: true }));
+          const dropped = Math.max(0, fixable.length - fresh.length - stillRejected.length);
+          retries.claimsFixed += fresh.length;
+          retries.claimsStillRejected += stillRejected.length;
+          retries.claimsDropped += dropped;
+          accepted = [...accepted, ...fresh];
+          // The part keeps both tries in its log; the counts hold only what was finally set aside.
+          log = [...rejected, ...stillRejected];
+          setAside = [...rejected.filter((r) => !FIXABLE_REASONS.includes(r.reason)), ...stillRejected];
+          if (dropped > 0) rejectedByReason.dropped_on_retry = (rejectedByReason.dropped_on_retry ?? 0) + dropped;
+        } else {
+          // The retry itself failed: the first try's rejections stand.
+          retries.claimsStillRejected += fixable.length;
+          record.retryGap = second.reason;
+        }
+      }
+    }
+
+    record.claims = accepted.length;
+    record.rejected = log;
+    for (const r of setAside) rejectedByReason[r.reason] = (rejectedByReason[r.reason] ?? 0) + 1;
+    return accepted;
+  };
+
+  const extracted = await forEach(parts, extractPart);
+  // Added in page order, so a run's claim list does not depend on which answer came back first.
+  parts.forEach((part, i) => {
+    if (part.record.gap !== null) extractionGaps.push({ url: part.url, sourceId: part.sourceId, reason: part.record.gap });
+    for (const claim of extracted[i]) {
+      claims.push({
+        ...claim,
+        source_id: part.sourceId,
+        label: part.label,
+        window: placeInWindow(claim.published_date, window),
+        page: part.pageIndex,
+        part: part.partIndex,
+        verification: null,
+      });
+    }
+  });
+
   // Verification: one call per part, for that part's in-window claims.
   const vPrices = settings.verifyPrices;
-  let verifySpent = 0;
   let verifierProblems = 0;
   const groups = new Map<string, number[]>();
   claims.forEach((c, i) => {
@@ -441,20 +502,21 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
   });
   const unverified = (reason: string): Verification => ({ verdict: "unverified", reason, detected_pattern: null });
 
-  for (const indexes of groups.values()) {
+  await forEach([...groups.values()], async (indexes) => {
     const first = claims[indexes[0]];
     const record = briefPages[first.page].parts[first.part];
     const toCheck = indexes.map((i) => claims[i]);
-    const worst = worstCallUsd(VERIFY_PROMPT.text.length, verifyMessage(record.text, toCheck), VERIFY_MAX_OUTPUT_TOKENS, vPrices);
-    const fits = () => report.spentUsd + extractSpent + verifySpent + worst <= verifyCap;
+    const worst = worstCallUsd(VERIFY_PROMPT.text.length, verifyMessage(record.text, toCheck), VERIFY_MAX_OUTPUT_TOKENS, vPrices) * factor;
 
     let result: VerifyResult | null = null;
     // One retry, for an outage only. A verdict is never asked for twice.
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      if (!fits()) break;
-      result = await verifyClaims(record.text, toCheck, { model: settings.verifyModel, caller: options.toolCaller });
-      verifySpent += costUsd(result, vPrices);
-      if (result.ok || result.reason !== "unavailable") break;
+      if (!book(worst, verifyCap)) break;
+      const id = `${attempt === 0 ? "verify" : "reverify"}-p${first.page}-${first.part}`;
+      result = await verifyClaims(record.text, toCheck, { model: settings.verifyModel, caller: toolCaller, id });
+      booked -= worst;
+      verifySpent += maybeCharged.has(id) ? worst : costUsd(result, vPrices) * factor;
+      if (result.ok || result.reason !== "unavailable" || maybeCharged.has(id)) break;
     }
     if (result === null) {
       record.verifyGap = "skipped_at_spend_cap";
@@ -464,11 +526,12 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
       for (const i of indexes) claims[i].verification = unverified(`Not checked: the verifier's reply failed (${result.reason}).`);
     } else {
       verifierProblems += result.problems;
+      const verifications = result.verifications;
       indexes.forEach((claimIndex, slot) => {
-        claims[claimIndex].verification = result.verifications[slot];
+        claims[claimIndex].verification = verifications[slot];
       });
     }
-  }
+  });
 
   const verdicts: BriefRun["verdicts"] = { supported: 0, overstated: 0, wrong_date: 0, not_supported: 0, unverified: 0 };
   const rejectedByPattern: BriefRun["rejectedByPattern"] = {};
@@ -601,7 +664,7 @@ export function summarise(run: BriefRun): string {
     `Claims set aside: ${rejected || "none"}`,
     `Sources not read: ${run.sourcesNotRead.join(", ") || "none"}`,
     `Extraction gaps: ${run.extractionGaps.length}`,
-    `Extractor retries: ${r.calls} calls; claims sent back ${r.claimsSentBack}, fixed ${r.claimsFixed}, still rejected ${r.claimsStillRejected}, dropped ${r.claimsDropped}, extras ignored ${r.extraClaimsIgnored}; whole replies retried ${r.wholeReplies}, fixed ${r.wholeRepliesFixed}`,
+    `Extractor retries: ${r.calls} calls; claims sent back ${r.claimsSentBack}, fixed ${r.claimsFixed}, still rejected ${r.claimsStillRejected}, dropped ${r.claimsDropped}, extras ignored ${r.extraClaimsIgnored}; whole replies retried ${r.wholeReplies}, fixed ${r.wholeRepliesFixed}; resent after no answer ${r.resent}`,
     `Verifier: ${v.supported} supported, ${v.overstated} overstated, ${v.wrong_date} wrong date, ${v.not_supported} not supported, ${v.unverified} unverified; unusable verdicts ${run.verifierProblems}`,
     `Rejected by kind of mistake: ${patterns || "none"}`,
     `For Kyle: ${run.forKyle.rejected.length} rejected, ${run.forKyle.unverified.length} unverified`,
