@@ -123,6 +123,8 @@ export interface Rejected {
   reason: RejectReason;
   /** What the model wrote, for the error log. Source text is public news, never visitor text. */
   raw: unknown;
+  /** Set when this came from the second try (src/news/run.ts), so the error log shows what a retry could not fix. */
+  retried?: true;
 }
 
 export type ExtractionResult =
@@ -149,15 +151,77 @@ export function sourceMessage(page: SourcePage): string {
   return `<source>\n${text}\n</source>`;
 }
 
+/**
+ * Failures a second try can fix: the form was filled in wrong, or an excerpt
+ * was not copied word for word. CCA-19's rule: retry only when it can help.
+ * `over_limit` is not here, because the page simply had more claims than
+ * allowed, and asking again would not change that.
+ */
+export const FIXABLE_REASONS: readonly RejectReason[] = [
+  "not_an_object",
+  "missing_field",
+  "bad_category",
+  "missing_other_detail",
+  "claim_too_long",
+  "excerpt_too_long",
+  "excerpt_too_short",
+  "excerpt_not_in_source",
+];
+
+/** What each fixable reason means, in words the model can act on. */
+const REASON_HELP: Record<RejectReason, string> = {
+  not_an_object: "this entry was not a claim with the required fields",
+  missing_field: "the claim or the excerpt was empty",
+  bad_category: "the category was not one of the listed values",
+  missing_other_detail: "the category was other, but other_detail was empty",
+  claim_too_long: `the claim was longer than ${MAX_CLAIM_CHARS} characters`,
+  excerpt_too_long: `the excerpt was longer than ${MAX_EXCERPT_CHARS} characters`,
+  excerpt_too_short: `the excerpt was shorter than ${MIN_EXCERPT_CHARS} characters`,
+  excerpt_not_in_source: "the excerpt does not appear word for word in the source",
+  over_limit: "the page had more claims than allowed",
+};
+
+/**
+ * A second try, with what went wrong the first time. `claims`: some claims
+ * failed the checks, and these are the ones to fix. `call`: the whole reply
+ * was unusable.
+ */
+export type PreviousAttempt =
+  | { kind: "claims"; rejected: readonly Rejected[] }
+  | { kind: "call"; reason: "malformed" | "no_tool_call" };
+
+/**
+ * The user message for an extraction call. On a retry it adds, after the
+ * source, the failed output and the exact error for each claim (CCA-19:
+ * retry with the source, the failed output and the error). The failed output
+ * is model text that may quote the page, so its tags are neutralised too.
+ */
+export function extractionMessage(page: SourcePage, previous?: PreviousAttempt): string {
+  const base = sourceMessage(page);
+  if (!previous) return base;
+  if (previous.kind === "call") {
+    return `${base}\n\nYour previous reply could not be used: it did not record the claims with the record_claims tool in the required form. Read the source again and record its claims with record_claims.`;
+  }
+  const entries = previous.rejected.map((r, i) => {
+    const raw = JSON.stringify(r.raw ?? null).replace(/<\/?(source|previous_attempt)\b[^>]*>/gi, "[tag removed]");
+    return `${i + 1}. Problem: ${REASON_HELP[r.reason]}.\n   What you wrote: ${raw}`;
+  });
+  return (
+    `${base}\n\n<previous_attempt>\n${entries.join("\n")}\n</previous_attempt>\n\n` +
+    "Some claims you recorded from this source failed the checks above. Record corrected versions of only those claims " +
+    "with record_claims. Copy each excerpt exactly from the source. If the source does not support a claim, leave that claim out."
+  );
+}
+
 /** Asks the model for the page's claims, then checks every one. */
 export async function extractClaims(
   page: SourcePage,
-  options: { model: string; caller: ToolCaller },
+  options: { model: string; caller: ToolCaller; previous?: PreviousAttempt },
 ): Promise<ExtractionResult> {
   const result = await options.caller({
     model: options.model,
     system: CLAIMS_PROMPT.text,
-    user: sourceMessage(page),
+    user: extractionMessage(page, options.previous),
     maxOutputTokens: MAX_OUTPUT_TOKENS,
     timeoutMs: TIMEOUT_MS,
     tool: {

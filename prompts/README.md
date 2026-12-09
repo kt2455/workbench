@@ -13,6 +13,7 @@ changes, a new card is written and numbered. Nobody scribbles on the old one.
 | `tells-checker/v3.md` | v2 with explicit tests instead of "when unsure, leave it out". Not in use: scored in `testset/score-v3.md`, and its decision rule sent v2 back into use. Frozen. |
 | `news-claims/v1.md` | The news brief agent's claim extractor (Phase 5, CCA-18). Fills in the `record_claims` tool for one source page. Draft: not yet run or scored. |
 | `news-agent/v1.md` | The news brief agent's research loop (Phase 5, CCA-12). Decides which allowlisted pages to open with `fetch_page`. Draft: not yet run. |
+| `news-verify/v1.md` | The news brief agent's verifier (Phase 5, CCA-19). Fills in the `record_verdicts` tool for the in-window claims from one part of a page. Draft: not yet run or scored. |
 
 The version in use, and the kinds of tell it may report, are set in `src/prompt.ts`.
 The news brief prompts are set where they are used, in `src/news/`.
@@ -180,3 +181,18 @@ Written for CCA-12 and CCA-15. Not yet run against a real model, so still a draf
 tells the model what to open; the code decides what it may open. The allowlist hook,
 the date hook, the spend cap and the call cap are in `src/news/agent.ts` and do not
 depend on the model following this prompt.
+
+## Status of news-verify v1
+
+Written for CCA-19 (plan step 5.4). Not yet run against a real model, so still a
+draft. It is the second reader: it gets one part of a page and the claims taken from
+it, never the extractor's prompt or reasoning, and gives each claim one of four
+verdicts with a reason and, for a rejection, the kind of mistake. Its one example is
+invented. What the code does around it is in `src/news/verify.ts` and
+`src/news/run.ts`: every claim must get exactly one valid verdict or it is marked
+unverified, a rejected claim is never sent back to be asked again, and both rejected
+and unverified claims go on the list for Kyle.
+
+The extractor's retry (also CCA-19) does not change `news-claims/v1.md`. The failed
+output and its errors go in the user message after the source, between
+`<previous_attempt>` and `</previous_attempt>`, built in `src/news/claims.ts`.

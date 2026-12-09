@@ -14,6 +14,14 @@
  *
  * `extractModel` and `extractPrices` are used by src/news/run.ts, which joins
  * the loop to claim extraction (src/news/claims.ts).
+ *
+ * The verifier (src/news/verify.ts, CCA-19) checks each in-window claim
+ * against its page. It is a second reader with no memory of the extraction,
+ * and it runs on Haiku 5.5 too: checking a claim against a page is bulk work,
+ * and Haiku 5.5 accepts the forced tool call the verdict form needs.
+ *
+ * Kyle raised the run cap from $1.50 to $2.00 on 2026-12-09, with $0.50 of it
+ * kept for the verifier. The loop's share is unchanged at $1.20.
  */
 
 export interface ModelPrices {
@@ -30,10 +38,14 @@ export interface AgentSettings {
   loopPrices: ModelPrices;
   extractModel: string;
   extractPrices: ModelPrices;
-  /** The most one run may spend, in US dollars, loop and extraction together. */
+  verifyModel: string;
+  verifyPrices: ModelPrices;
+  /** The most one run may spend, in US dollars: loop, extraction and verification together. */
   runSpendCapUsd: number;
   /** Kept back from the loop for claim extraction, so the loop cannot use the whole cap. */
   extractReserveUsd: number;
+  /** Kept back from the loop and extraction for the verifier. */
+  verifyReserveUsd: number;
   /** A safety net, not the stopping rule: the loop stops on stop_reason "end_turn". */
   maxModelCalls: number;
   /** Ceiling on each loop reply. */
@@ -45,8 +57,11 @@ export const NEWS_AGENT_SETTINGS: AgentSettings = {
   loopPrices: { input: 2.0, output: 10.0, cacheWrite: 2.5, cacheRead: 0.1 },
   extractModel: "claude-haiku-5-5",
   extractPrices: { input: 0.1, output: 0.5, cacheWrite: 0.125, cacheRead: 0.01 },
-  runSpendCapUsd: 1.5,
+  verifyModel: "claude-haiku-5-5",
+  verifyPrices: { input: 0.1, output: 0.5, cacheWrite: 0.125, cacheRead: 0.01 },
+  runSpendCapUsd: 2.0,
   extractReserveUsd: 0.3,
+  verifyReserveUsd: 0.5,
   maxModelCalls: 60,
   maxOutputTokens: 8000,
 };
