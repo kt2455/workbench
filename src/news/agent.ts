@@ -81,6 +81,8 @@ export interface FetchFailure {
   detail: string;
   /** Where a redirect off the allowlist pointed (scheme, host and path), so a moved source can be fixed. */
   redirectedTo?: string;
+  /** Whether it was tried a second time (only failures that can be passing ones are). Missing in runs before CCA-22. */
+  retried?: boolean;
 }
 
 export interface RunReport {
@@ -212,7 +214,9 @@ export async function runAgent(options: RunOptions): Promise<RunReport> {
     claimed.add(decision.url);
     state.fetches += 1;
     let outcome = await fetchPage(decision.url, fetcher, sources, window);
+    let retried = false;
     if (!outcome.ok && isTransient(outcome)) {
+      retried = true;
       // One more try after a short pause. If it works, that is not news.
       await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
       outcome = await fetchPage(decision.url, fetcher, sources, window);
@@ -224,8 +228,14 @@ export async function runAgent(options: RunOptions): Promise<RunReport> {
         error: outcome.error,
         detail: outcome.detail,
         ...(outcome.redirectedTo ? { redirectedTo: outcome.redirectedTo } : {}),
+        retried,
       });
-      return { type: "tool_result", callId: call.id, content: `Fetch failed after a retry: ${outcome.detail}.`, isError: true };
+      return {
+        type: "tool_result",
+        callId: call.id,
+        content: `Fetch failed${retried ? " after a retry" : ""}: ${outcome.detail}.`,
+        isError: true,
+      };
     }
 
     const cleaned = postToolUse(outcome.text);

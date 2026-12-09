@@ -510,7 +510,7 @@ describe("runAgent: the loop", () => {
     const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher, sources: TEST_SOURCES, retryDelayMs: 0 });
     expect(report.outcome).toBe("finished");
     expect(report.failures).toEqual([
-      { url: "https://acme.example/changelog", sourceId: "acme-log", error: "http_error", detail: "HTTP 503" },
+      { url: "https://acme.example/changelog", sourceId: "acme-log", error: "http_error", detail: "HTTP 503", retried: true },
     ]);
     expect(report.pages.map((p) => p.sourceId)).toEqual(["zed-blog"]);
     expect(requests[1].messages[2].content[0]).toMatchObject({ isError: true });
@@ -518,13 +518,15 @@ describe("runAgent: the loop", () => {
 
   it("does not retry a failure that cannot be transient", async () => {
     const { fetcher, calls } = fakeWeb({ "https://acme.example/changelog": page("gone", "text/html", 404) });
-    const { caller } = scriptedModel([
+    const { caller, requests } = scriptedModel([
       { stop: "tool_use", content: [call("a", "https://acme.example/changelog")] },
       { stop: "end_turn", content: [say("done")] },
     ]);
     const report = await runAgent({ caller, settings: SETTINGS, window: WINDOW, fetcher, sources: TEST_SOURCES, retryDelayMs: 0 });
     expect(calls).toHaveLength(1);
-    expect(report.failures).toHaveLength(1);
+    expect(report.failures).toMatchObject([{ detail: "HTTP 404", retried: false }]);
+    // The model is not told it was retried when it was not.
+    expect(requests[1].messages[2].content[0]).toMatchObject({ content: "Fetch failed: HTTP 404.", isError: true });
   });
 
   it("reports where a redirect off the allowlist pointed, and tells the model about trimmed feed items", async () => {
@@ -545,6 +547,7 @@ describe("runAgent: the loop", () => {
         error: "blocked",
         detail: "redirected off the allowlist (not_on_allowlist)",
         redirectedTo: "https://moved.example/changelog",
+        retried: false,
       },
     ]);
     const results = requests[1].messages[2].content;

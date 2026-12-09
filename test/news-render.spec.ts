@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { escapeText, renderBrief, safeUrl } from "../src/news/render";
+import { escapeText, failureLine, renderBrief, safeUrl } from "../src/news/render";
 import type { BriefClaim, BriefRun } from "../src/news/run";
 import type { Source } from "../src/news/sources";
 
@@ -150,14 +150,90 @@ describe("renderBrief", () => {
   it("lists failed fetches and parts not read for claims", () => {
     const withGaps = renderBrief(
       run({
-        agent: { ...run().agent, failures: [{ url: "https://pundit.example/feed", sourceId: "pundit", error: "http_error", detail: "status 500" }] },
+        agent: { ...run().agent, failures: [{ url: "https://pundit.example/feed", sourceId: "pundit", error: "http_error", detail: "HTTP 301 with no location" }] },
         pages: [{ url: "https://acme.example/changelog", sourceId: "acme-log", truncated: false, parts: [{ text: "x", gap: "truncated", claims: 0, rejected: [], retry: null, retryGap: null, verifyGap: null }] }],
       }),
       { sources: SOURCES },
     );
     const gaps = sectionOf(withGaps, "## Coverage gaps");
-    expect(gaps).toContain("- Could not fetch [Pundit notes](https://pundit.example/feed) (http\\_error)");
+    expect(gaps).toContain("- Could not fetch [Pundit notes](https://pundit.example/feed): HTTP 301 with no location. Open the address in a browser to see what changed.");
     expect(gaps).toContain("- Acme changelog: 1 part of a page could not be read for claims");
+  });
+});
+
+describe("unfixed failures and coverage (CCA-22)", () => {
+  const f = (over: object) => ({ url: "https://pundit.example/feed", sourceId: "pundit", error: "http_error", detail: "HTTP 500", ...over });
+
+  it("says what went wrong, what was tried and what to do next", () => {
+    expect(failureLine(f({ retried: true }), "Pundit notes")).toBe(
+      "- Could not fetch [Pundit notes](https://pundit.example/feed): HTTP 500, tried twice. The site was down or busy. Usually fine next week; if it repeats, look for another address.",
+    );
+    expect(failureLine(f({ detail: "HTTP 403", retried: false }), "Pundit notes")).toContain(
+      "HTTP 403, not retried because a second try would not help. The site refuses the job's requests.",
+    );
+    expect(failureLine(f({ detail: "HTTP 404", retried: false }), "P")).toContain("The page is gone. Find the source's new address.");
+    expect(failureLine(f({ detail: "HTTP 429", retried: true }), "P")).toContain("tried twice. The site was down or busy.");
+    expect(failureLine(f({ detail: "HTTP 410", retried: false }), "P")).toContain("The page is gone.");
+    expect(failureLine(f({ error: "too_many_redirects", detail: "more than 5 redirects", retried: false }), "P")).toContain("see where it goes, then update it");
+    expect(failureLine(f({ error: "unreachable", detail: "the request failed or timed out", retried: true }), "P")).toContain("down or busy");
+    expect(failureLine(f({ error: "not_text", detail: "not a text page", retried: false }), "P")).toContain("Point the source at a web page or feed");
+    expect(
+      failureLine(f({ error: "blocked", detail: "redirected off the allowlist (not_on_allowlist)", redirectedTo: "https://moved.example/feed", retried: false }), "P"),
+    ).toContain("It redirected to https://moved.example/feed, outside the allowlist. If the source has moved, update its address.");
+  });
+
+  it("leaves out what was tried for a run from before it was recorded", () => {
+    expect(failureLine(f({}), "P")).toContain("feed): HTTP 500. The site");
+  });
+
+  it("escapes failure details, which can come from a web site", () => {
+    expect(failureLine(f({ detail: "HTTP 500 **[x](y)**" }), "P")).toContain("HTTP 500 \\*\\*\\[x\\]\\(y\\)\\*\\*");
+  });
+
+  it("says a page failed even when the rest of the source had nothing new", () => {
+    const brief = renderBrief(
+      run({
+        claims: CLAIMS.filter((c) => c.source_id !== "pundit"),
+        sourcesNotRead: ["quiet-co"],
+        agent: { ...run().agent, failures: [{ url: "https://pundit.example/old", sourceId: "pundit", error: "http_error", detail: "HTTP 404", retried: false }] },
+        pages: [{ url: "https://pundit.example/feed", sourceId: "pundit", truncated: false, parts: [] }],
+      }),
+      { sources: SOURCES },
+    );
+    expect(sectionOf(brief, "## Every source this week")).toContain(
+      "| Pundit notes | Commentary | Read (1 page), nothing new this week; a page failed (see coverage gaps) |",
+    );
+  });
+
+  it("lists a reader that skipped its closing note", () => {
+    const reader = { name: "company" as const, sourceIds: ["quiet-co"], budgetUsd: 0.38, maxFetches: 20, maxCalls: 16, outcome: "finished" as const, modelCalls: 2, spentUsd: 0.08, pagesRead: 20, finalNote: null };
+    const brief = renderBrief(run({ readers: [{ ...reader, noteSkipped: true }, { ...reader, name: "commentary", noteSkipped: false }] }), { sources: SOURCES });
+    const gaps = sectionOf(brief, "## Coverage gaps");
+    expect(gaps).toContain("- The company blogs reader ran out of budget after opening all its sources, so it skipped its closing note");
+    expect(gaps).not.toContain("commentary reader");
+  });
+
+  it("gives every source a row, so nothing new is never mistaken for not read", () => {
+    const sources: Source[] = [...SOURCES, { id: "calm", name: "Calm blog", group: "company", start: "https://calm.example/feed", allow: ["https://calm.example/"] }];
+    const page = (sourceId: string, url: string) => ({ url, sourceId, truncated: false, parts: [] });
+    const brief = renderBrief(
+      run({
+        sourcesNotRead: ["quiet-co", "pundit"],
+        agent: { ...run().agent, failures: [{ url: "https://pundit.example/feed", sourceId: "pundit", error: "http_error", detail: "HTTP 403", retried: false }] },
+        pages: [page("acme-log", "https://acme.example/changelog"), page("acme-log", "https://acme.example/a"), page("calm", "https://calm.example/feed")],
+      }),
+      { sources },
+    );
+    const table = sectionOf(brief, "## Every source this week");
+    expect(table).toContain("| Acme changelog | Changelog | Read (2 pages), 4 claims found this week |");
+    expect(table).toContain("| Calm blog | Company blog | Read (1 page), nothing new this week |");
+    expect(table).toContain("| Quiet Co blog | Company blog | Not read |");
+    expect(table).toContain("| Pundit notes | Commentary | Could not read (see coverage gaps) |");
+    // A source that failed completely is listed once in coverage gaps, by its failure.
+    const gaps = sectionOf(brief, "## Coverage gaps");
+    expect(gaps).toContain("- Not read: Quiet Co blog");
+    expect(gaps).not.toContain("- Not read: Pundit notes");
+    expect(gaps).toContain("- Could not fetch [Pundit notes]");
   });
 });
 
