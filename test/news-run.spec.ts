@@ -892,12 +892,46 @@ describe("batches (CCA-20)", () => {
     expect(result.verifySpentUsd).toBeGreaterThan(0.001);
   });
 
-  it("books each call's worst case, so calls out at once cannot pass the cap together", async () => {
-    // The loop spends $0.016. One batched page's worst case is about $0.003, so $0.0205 leaves room for one, not two.
+  it("books each call's worst case, so calls out at once cannot pass the cap together, then tries what was skipped again", async () => {
+    // The loop spends $0.016. One batched page's worst case is about $0.003, so $0.0205 leaves room for one at a
+    // time, not two at once. Once the first page's real cost (far lower) is in, the second fits in a later round.
     const inner = extractModel();
-    const result = await run(batched(inner.caller).caller, { runSpendCapUsd: 0.0205, extractReserveUsd: 0, maxOutputTokens: 100 });
-    expect(inner.requests).toHaveLength(1);
-    expect(result.pages.map((p) => p.parts[0].gap)).toEqual([null, "skipped_at_spend_cap"]);
+    const b = batched(inner.caller);
+    const result = await run(b.caller, { runSpendCapUsd: 0.0205, extractReserveUsd: 0, maxOutputTokens: 100 });
+    expect(b.batches.slice(0, 3)).toEqual([["extract-p0-0"], ["retry-p0-0"], ["extract-p1-0"]]);
+    expect(result.pages.map((p) => p.parts[0].gap)).toEqual([null, null]);
+    expect(result.extractionGaps).toEqual([]);
     expect(result.totalSpentUsd).toBeLessThanOrEqual(0.0205);
+  });
+
+  it("checks claims in a later round when two checks did not fit at once", async () => {
+    // The pundit page gets a dated, in-window claim, so there are two parts to check.
+    const inner = extractModel({
+      Notes: {
+        ok: true,
+        inputTokens: 1000,
+        outputTokens: 100,
+        input: {
+          claims: [{ claim: "Acme says exports reach 500 rows.", excerpt: "Acme says its exports now reach 500 rows.", published_date: "2026-11-30", category: "release", other_detail: null }],
+        },
+      },
+    });
+    const b = batched(inner.caller);
+    // After the loop ($0.016) and extraction, $0.0195 leaves about $0.0032: room for one batched check's
+    // worst case (about $0.0018), not two at once.
+    const result = await run(b.caller, { runSpendCapUsd: 0.0195, extractReserveUsd: 0, maxOutputTokens: 100 });
+    const verifyBatches = b.batches.filter((batch) => batch.some((id) => id.startsWith("verify-")));
+    expect(verifyBatches).toEqual([["verify-p0-0"], ["verify-p1-0"]]);
+    expect(result.pages.map((p) => p.parts[0].verifyGap)).toEqual([null, null]);
+    expect(result.claims.filter((c) => c.window === "in_window").map((c) => c.verification?.verdict)).toEqual(["supported", "supported"]);
+    expect(result.totalSpentUsd).toBeLessThanOrEqual(0.0195);
+  });
+
+  it("stops trying again when a round gets nothing done", async () => {
+    // $0.018 leaves the extractor $0.002, less than one page's worst case: every round skips both, so only one round runs.
+    const inner = extractModel();
+    const result = await run(batched(inner.caller).caller, { runSpendCapUsd: 0.018, extractReserveUsd: 0, maxOutputTokens: 100 });
+    expect(inner.requests).toHaveLength(0);
+    expect(result.extractionGaps.map((g) => g.reason)).toEqual(["skipped_at_spend_cap", "skipped_at_spend_cap"]);
   });
 });
