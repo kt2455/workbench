@@ -2,7 +2,8 @@
  * The drafter for the weekly AI news brief: the front page (Phase 5, CCA-21's
  * "drafter"). It reads only claims that already passed the verifier, plus the
  * ones the verifier caught, and picks what matters most to Kyle, with a few
- * sentences on why.
+ * sentences on what happened, why he should care ("so what"), and a writing
+ * prompt: a question or point of view a longer piece of his could take up.
  *
  * Analogy: an editor who works only from the fact-checker's approved notes.
  * The editor decides what goes on the front page and writes the headlines,
@@ -14,23 +15,26 @@
  *     unknown numbers are dropped, and an item left with none is dropped;
  *   - a "marketing vs. reality" pick must name a caught claim;
  *   - text is cut to its length limit, and lists to their size limit.
- * What code cannot check: whether a sentence of judgment ("why it matters")
- * slips in a new fact. The brief shows each story's claims right under it,
- * with links, so a reader can see what it rests on.
+ * What code cannot check: whether a sentence of judgment ("so what", the
+ * writing prompt, "why it matters") slips in a new fact. The brief keeps each
+ * story's claims, with links, in a folded list right under it, so a reader can
+ * see what it rests on.
  *
  * The reply is JSON in a fixed shape (structured outputs), not a forced tool
  * call: the model doing this judgment work does not accept a forced tool call.
  */
 
-import promptV1 from "../../prompts/news-draft/v1.md";
+import promptV2 from "../../prompts/news-draft/v2.md";
 import type { ModelCaller } from "../provider";
 
-export const DRAFT_PROMPT = { version: "v1", text: promptV1 } as const;
+export const DRAFT_PROMPT = { version: "v2", text: promptV2 } as const;
 
 export const LIMITS = {
   topStories: 8,
   headline: 100,
-  whyItMatters: 400,
+  whatHappened: 300,
+  soWhat: 300,
+  writingPrompt: 250,
   interest: 60,
   marketing: 6,
   marketingWhy: 200,
@@ -60,8 +64,15 @@ export const DRAFT_SCHEMA = {
       type: "array",
       items: {
         type: "object",
-        properties: { headline: { type: "string" }, why_it_matters: { type: "string" }, interest: { type: "string" }, claim_ids: ids },
-        required: ["headline", "why_it_matters", "interest", "claim_ids"],
+        properties: {
+          headline: { type: "string" },
+          what_happened: { type: "string" },
+          so_what: { type: "string" },
+          writing_prompt: { type: "string" },
+          interest: { type: "string" },
+          claim_ids: ids,
+        },
+        required: ["headline", "what_happened", "so_what", "writing_prompt", "interest", "claim_ids"],
         additionalProperties: false,
       },
     },
@@ -119,7 +130,14 @@ export interface CaughtClaim {
 
 /** The front page, with every citation turned back into positions in the run's claim list. */
 export interface Draft {
-  topStories: Array<{ headline: string; whyItMatters: string; interest: string; claims: number[] }>;
+  topStories: Array<{
+    headline: string;
+    whatHappened: string;
+    soWhat: string;
+    writingPrompt: string;
+    interest: string;
+    claims: number[];
+  }>;
   marketingVsReality: Array<{ claim: number; whyItMatters: string }>;
   worthASkim: Array<{ line: string; claims: number[] }>;
   disagreements: Array<{ summary: string; claims: number[] }>;
@@ -232,7 +250,14 @@ export function checkDraft(
       itemsDropped += 1;
       continue;
     }
-    topStories.push({ headline, whyItMatters: text(item.why_it_matters, LIMITS.whyItMatters), interest: text(item.interest, LIMITS.interest), claims: claimsCited });
+    topStories.push({
+      headline,
+      whatHappened: text(item.what_happened, LIMITS.whatHappened),
+      soWhat: text(item.so_what, LIMITS.soWhat),
+      writingPrompt: text(item.writing_prompt, LIMITS.writingPrompt),
+      interest: text(item.interest, LIMITS.interest),
+      claims: claimsCited,
+    });
   }
 
   const marketingVsReality: Draft["marketingVsReality"] = [];

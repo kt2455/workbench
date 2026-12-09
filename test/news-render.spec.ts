@@ -188,7 +188,14 @@ describe("page text cannot format the brief", () => {
 describe("the front page", () => {
   const withDraft = run({
     draft: {
-      topStories: [{ headline: "Acme exports grow [big]", whyItMatters: "Bigger exports help.", interest: "Acme tools", claims: [0, 5] }],
+      topStories: [{
+          headline: "Acme exports grow [big]",
+          whatHappened: "Acme exports reach 500 rows.",
+          soWhat: "Bigger exports help.",
+          writingPrompt: "When does an export limit stop mattering?",
+          interest: "Acme tools",
+          claims: [0, 5],
+        },],
       marketingVsReality: [{ claim: 2, whyItMatters: "A test is not a launch." }],
       worthASkim: [{ line: "Acme dark mode is out.", claims: [1] }],
       disagreements: [{ summary: "Acme and Pundit differ on exports.", claims: [0, 5] }],
@@ -198,10 +205,13 @@ describe("the front page", () => {
   });
   const text = renderBrief(withDraft, { sources: SOURCES });
 
-  it("puts the top stories first, each with the claims it rests on", () => {
+  it("puts the top stories first, each with a so what, a writing prompt and its claims folded", () => {
     expect(text.indexOf("## Top stories")).toBeLessThan(text.indexOf("## Needs your eye"));
     const top = sectionOf(text, "## Top stories");
-    expect(top).toContain("### 1. Acme exports grow \\[big\\]\n\nBigger exports help.\nFor you: Acme tools.");
+    expect(top).toContain(
+      "### 1. Acme exports grow \\[big\\]\n\nAcme exports reach 500 rows.\n\n**So what:** Bigger exports help.\n\n**Writing prompt:** When does an export limit stop mattering?\n\nFor you: Acme tools.\n\n<details>\n<summary>What this rests on: 2 claims</summary>\n\n- **30 Nov**",
+    );
+    expect(top).toContain("(commentary, [Pundit notes](https://pundit.example/feed))\n\n</details>");
     expect(top).toContain("- **30 Nov** Acme exports reach 500 rows. ([Acme changelog](https://acme.example/changelog))");
     expect(top).toContain("- **1 Dec** Acme exports matter less than you think. (commentary, [Pundit notes](https://pundit.example/feed))");
   });
@@ -235,7 +245,7 @@ describe("the front page", () => {
   it("escapes what the drafter wrote", () => {
     const hostile = renderBrief(
       run({
-        draft: { topStories: [{ headline: "<img src=x> ![t](https://evil.example/p.png)", whyItMatters: "**loud**", interest: "", claims: [0] }], marketingVsReality: [], worthASkim: [], disagreements: [] },
+        draft: { topStories: [{ headline: "<img src=x> ![t](https://evil.example/p.png)", whatHappened: "", soWhat: "**loud**", writingPrompt: "<b>x</b>", interest: "", claims: [0] }], marketingVsReality: [], worthASkim: [], disagreements: [] },
         draftGap: null,
       }),
       { sources: SOURCES },
@@ -243,6 +253,7 @@ describe("the front page", () => {
     expect(hostile).not.toContain("<img");
     expect(hostile).not.toContain("![t]");
     expect(hostile).toContain("\\*\\*loud\\*\\*");
+    expect(hostile).not.toContain("<b>");
   });
 
   it("says when the front page could not be written", () => {

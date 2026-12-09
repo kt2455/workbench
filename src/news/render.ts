@@ -172,10 +172,29 @@ export function renderBrief(run: BriefRun, options: { sources?: readonly Source[
     draft.topStories.forEach((story, i) => {
       out.push(`### ${i + 1}. ${escapeText(story.headline)}`);
       out.push("");
-      if (story.whyItMatters) out.push(escapeText(story.whyItMatters));
-      if (story.interest) out.push(`For you: ${escapeText(story.interest)}.`);
+      if (story.whatHappened) {
+        out.push(escapeText(story.whatHappened));
+        out.push("");
+      }
+      if (story.soWhat) {
+        out.push(`**So what:** ${escapeText(story.soWhat)}`);
+        out.push("");
+      }
+      if (story.writingPrompt) {
+        out.push(`**Writing prompt:** ${escapeText(story.writingPrompt)}`);
+        out.push("");
+      }
+      if (story.interest) {
+        out.push(`For you: ${escapeText(story.interest)}.`);
+        out.push("");
+      }
+      // Folded, so the front page reads as stories; open it to see what a story rests on.
+      out.push("<details>");
+      out.push(`<summary>What this rests on: ${plural(story.claims.length, "claim")}</summary>`);
       out.push("");
       for (const ref of story.claims) out.push(`- ${evidence(ref)}`);
+      out.push("");
+      out.push("</details>");
       out.push("");
     });
     if (draft.marketingVsReality.length > 0) {

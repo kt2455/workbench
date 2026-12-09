@@ -80,7 +80,7 @@ describe("draftFrontPage", () => {
   it("turns citations back into positions in the run's claim list", async () => {
     const { caller } = fakeCaller(
       replyWith({
-        top_stories: [{ headline: "Lumen cuts its API price", why_it_matters: "Cheaper volume work.", interest: "pricing", claim_ids: [1, 2] }],
+        top_stories: [{ headline: "Lumen cuts its API price", what_happened: "Down to $5.", so_what: "Cheaper volume work.", writing_prompt: "Sign for a year?", interest: "pricing", claim_ids: [1, 2] }],
         marketing_vs_reality: [{ caught_id: 1, why_it_matters: "A test is not a launch." }],
         worth_a_skim: [{ line: "Harbor Partners bought Northline.", claim_ids: [3] }],
         disagreements: [],
@@ -90,7 +90,7 @@ describe("draftFrontPage", () => {
     expect(result).toEqual({
       ok: true,
       draft: {
-        topStories: [{ headline: "Lumen cuts its API price", whyItMatters: "Cheaper volume work.", interest: "pricing", claims: [10, 4] }],
+        topStories: [{ headline: "Lumen cuts its API price", whatHappened: "Down to $5.", soWhat: "Cheaper volume work.", writingPrompt: "Sign for a year?", interest: "pricing", claims: [10, 4] }],
         marketingVsReality: [{ claim: 12, whyItMatters: "A test is not a launch." }],
         worthASkim: [{ line: "Harbor Partners bought Northline.", claims: [7] }],
         disagreements: [],
@@ -123,8 +123,8 @@ describe("checkDraft", () => {
       {
         ...empty,
         top_stories: [
-          { headline: "Real", why_it_matters: "", interest: "", claim_ids: [1, 99, 0, 1.5, "2"] },
-          { headline: "Made up", why_it_matters: "", interest: "", claim_ids: [42] },
+          { headline: "Real", what_happened: "", so_what: "", writing_prompt: "", interest: "", claim_ids: [1, 99, 0, 1.5, "2"] },
+          { headline: "Made up", what_happened: "", so_what: "", writing_prompt: "", interest: "", claim_ids: [42] },
         ],
         worth_a_skim: [{ line: "No sources", claim_ids: [] }],
       },
@@ -138,7 +138,7 @@ describe("checkDraft", () => {
   });
 
   it("cites each claim once per item", () => {
-    const { draft } = checkDraft({ ...empty, top_stories: [{ headline: "A", why_it_matters: "", interest: "", claim_ids: [1, 1, 2, 1] }] }, CLAIMS, CAUGHT);
+    const { draft } = checkDraft({ ...empty, top_stories: [{ headline: "A", what_happened: "", so_what: "", writing_prompt: "", interest: "", claim_ids: [1, 1, 2, 1] }] }, CLAIMS, CAUGHT);
     expect(draft.topStories[0].claims).toEqual([10, 4]);
   });
 
@@ -175,13 +175,15 @@ describe("checkDraft", () => {
   });
 
   it("cuts text to its limit and lists to their size", () => {
-    const story = { headline: "word ".repeat(60), why_it_matters: "w".repeat(900), interest: "i".repeat(200), claim_ids: [1] };
+    const story = { headline: "word ".repeat(60), what_happened: "h".repeat(900), so_what: "s".repeat(900), writing_prompt: "p".repeat(900), interest: "i".repeat(200), claim_ids: [1] };
     const { draft, itemsDropped } = checkDraft({ ...empty, top_stories: Array.from({ length: 12 }, () => story) }, CLAIMS, CAUGHT);
     expect(draft.topStories).toHaveLength(LIMITS.topStories);
     expect(itemsDropped).toBe(12 - LIMITS.topStories);
     expect(draft.topStories[0].headline.length).toBeLessThanOrEqual(LIMITS.headline);
     expect(draft.topStories[0].headline.endsWith("word...")).toBe(true);
-    expect(draft.topStories[0].whyItMatters.length).toBeLessThanOrEqual(LIMITS.whyItMatters);
+    expect(draft.topStories[0].whatHappened.length).toBeLessThanOrEqual(LIMITS.whatHappened);
+    expect(draft.topStories[0].soWhat.length).toBeLessThanOrEqual(LIMITS.soWhat);
+    expect(draft.topStories[0].writingPrompt.length).toBeLessThanOrEqual(LIMITS.writingPrompt);
     expect(draft.topStories[0].interest.length).toBeLessThanOrEqual(LIMITS.interest);
   });
 
@@ -198,7 +200,9 @@ describe("the drafter prompt", () => {
   it("states the limits the code enforces", () => {
     const text = DRAFT_PROMPT.text;
     expect(text).toContain(`at most ${LIMITS.headline} characters`);
-    expect(text).toContain(`at most ${LIMITS.whyItMatters} characters`);
+    expect(text).toContain(`at most ${LIMITS.whatHappened} characters`);
+    expect(text).toContain(`at most ${LIMITS.soWhat} characters`);
+    expect(text).toContain(`at most ${LIMITS.writingPrompt} characters`);
     expect(text).toContain(`at most ${LIMITS.marketingWhy} characters`);
     expect(text).toContain(`at most ${LIMITS.skimLine} characters`);
     expect(text).toContain(`at most ${LIMITS.disagreementSummary} characters`);
@@ -208,7 +212,7 @@ describe("the drafter prompt", () => {
   });
 
   it("names every field of the reply's shape", () => {
-    for (const field of ["top_stories", "headline", "why_it_matters", "interest", "claim_ids", "marketing_vs_reality", "caught_id", "worth_a_skim", "line", "disagreements", "summary"]) {
+    for (const field of ["top_stories", "headline", "what_happened", "so_what", "writing_prompt", "why_it_matters", "interest", "claim_ids", "marketing_vs_reality", "caught_id", "worth_a_skim", "line", "disagreements", "summary"]) {
       expect(DRAFT_PROMPT.text, field).toContain(`\`${field}\``);
     }
   });

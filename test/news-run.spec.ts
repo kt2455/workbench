@@ -541,7 +541,7 @@ describe("the front page (drafter)", () => {
   it("keeps the checked front page, cited by position in the claim list", async () => {
     const draft = drafter(
       page({
-        top_stories: [{ headline: "Acme exports grow", why_it_matters: "Bigger exports.", interest: "Acme", claim_ids: [1, 7] }],
+        top_stories: [{ headline: "Acme exports grow", what_happened: "Exports grew.", so_what: "Bigger exports.", writing_prompt: "Why exports?", interest: "Acme", claim_ids: [1, 7] }],
         marketing_vs_reality: [{ caught_id: 1, why_it_matters: "Dates matter." }],
         worth_a_skim: [],
         disagreements: [],
@@ -549,7 +549,7 @@ describe("the front page (drafter)", () => {
     );
     const result = await run(extractModel({ Changelog: twoInWindow }, { verify: rejectSecond }), draft);
     expect(result.draft).toEqual({
-      topStories: [{ headline: "Acme exports grow", whyItMatters: "Bigger exports.", interest: "Acme", claims: [0] }],
+      topStories: [{ headline: "Acme exports grow", whatHappened: "Exports grew.", soWhat: "Bigger exports.", writingPrompt: "Why exports?", interest: "Acme", claims: [0] }],
       marketingVsReality: [{ claim: 1, whyItMatters: "Dates matter." }],
       worthASkim: [],
       disagreements: [],
