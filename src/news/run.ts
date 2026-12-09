@@ -691,6 +691,13 @@ export function lastWeek(today: Date): { from: string; to: string } {
  * A short summary with numbers only: safe to show in a job log. Page text,
  * claims and the agent's note stay in the results file.
  */
+/** A reader's outcome in words for the summary's Readers line. */
+function readerOutcome(reader: ReaderResult): string {
+  return reader.noteSkipped
+    ? "finished without its closing note (budget ran out after every source was opened)"
+    : reader.outcome.replace(/_/g, " ");
+}
+
 export function summarise(run: BriefRun): string {
   const count = (w: WindowPlace) => run.claims.filter((c) => c.window === w).length;
   const rejected = Object.entries(run.rejectedByReason)
@@ -707,7 +714,7 @@ export function summarise(run: BriefRun): string {
     ...(run.readers
       ? [
           `Readers: ${run.readers
-            .map((r) => `${r.name} ${r.outcome.replace(/_/g, " ")}, ${r.modelCalls} calls, ${r.pagesRead} pages, $${r.spentUsd.toFixed(4)} of $${r.budgetUsd.toFixed(2)}`)
+            .map((r) => `${r.name} ${readerOutcome(r)}, ${r.modelCalls} calls, ${r.pagesRead} pages, $${r.spentUsd.toFixed(4)} of $${r.budgetUsd.toFixed(2)}`)
             .join("; ")}`,
         ]
       : []),
