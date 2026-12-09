@@ -99,6 +99,8 @@ export interface ToolRequest {
   maxOutputTokens: number;
   /** How long to wait for the reply. Defaults to the same limit as callModel. */
   timeoutMs?: number;
+  /** A name for the request, such as "extract-p3-1". The batch caller uses it to match answers; callTool ignores it. */
+  id?: string;
   tool: {
     name: string;
     description: string;
@@ -132,38 +134,191 @@ export type ToolCaller = (request: ToolRequest) => Promise<ToolResult>;
 export async function callTool(apiKey: string, request: ToolRequest): Promise<ToolResult> {
   try {
     const client = new Anthropic({ apiKey, timeout: request.timeoutMs ?? TIMEOUT_MS, maxRetries: 0, logLevel: "off" });
-
-    const response = await client.messages.create({
-      model: request.model,
-      max_tokens: request.maxOutputTokens,
-      system: request.system,
-      messages: [{ role: "user", content: request.user }],
-      tools: [
-        {
-          name: request.tool.name,
-          description: request.tool.description,
-          input_schema: request.tool.inputSchema as Anthropic.Tool.InputSchema,
-          strict: true,
-        },
-      ],
-      tool_choice: { type: "tool", name: request.tool.name, disable_parallel_tool_use: true },
-    });
-
-    const inputTokens = response.usage.input_tokens;
-    const outputTokens = response.usage.output_tokens;
-    if (response.stop_reason === "refusal") return { ok: false, reason: "refused", inputTokens, outputTokens };
-    if (response.stop_reason === "max_tokens") return { ok: false, reason: "truncated", inputTokens, outputTokens };
-
-    for (const block of response.content) {
-      if (block.type === "tool_use" && block.name === request.tool.name) {
-        return { ok: true, input: block.input, inputTokens, outputTokens };
-      }
-    }
-    return { ok: false, reason: "no_tool_call", inputTokens, outputTokens };
+    const response = await client.messages.create(toolParams(request));
+    return readToolReply(response, request.tool.name);
   } catch {
     // The error is discarded on purpose. See the privacy rules in CLAUDE.md.
     return { ok: false, reason: "unavailable" };
   }
+}
+
+/** The provider's request for a forced tool call. Shared by callTool and the batch caller below. */
+function toolParams(request: ToolRequest): Anthropic.MessageCreateParamsNonStreaming {
+  return {
+    model: request.model,
+    max_tokens: request.maxOutputTokens,
+    system: request.system,
+    messages: [{ role: "user", content: request.user }],
+    tools: [
+      {
+        name: request.tool.name,
+        description: request.tool.description,
+        input_schema: request.tool.inputSchema as Anthropic.Tool.InputSchema,
+        strict: true,
+      },
+    ],
+    tool_choice: { type: "tool", name: request.tool.name, disable_parallel_tool_use: true },
+  };
+}
+
+/** Turns the provider's reply into a ToolResult. */
+function readToolReply(response: Anthropic.Message, toolName: string): ToolResult {
+  const inputTokens = response.usage.input_tokens;
+  const outputTokens = response.usage.output_tokens;
+  if (response.stop_reason === "refusal") return { ok: false, reason: "refused", inputTokens, outputTokens };
+  if (response.stop_reason === "max_tokens") return { ok: false, reason: "truncated", inputTokens, outputTokens };
+
+  for (const block of response.content) {
+    if (block.type === "tool_use" && block.name === toolName) {
+      return { ok: true, input: block.input, inputTokens, outputTokens };
+    }
+  }
+  return { ok: false, reason: "no_tool_call", inputTokens, outputTokens };
+}
+
+/*
+ * Batches: the same forced tool calls, sent as one bulk order (CCA-20).
+ *
+ * The provider's batch service takes many requests at once, answers them
+ * within 24 hours (usually well within one), and charges half price. Analogy:
+ * a laundromat's drop-off service. You leave every load at once and collect
+ * them later for half the price of the machines; you would not use it for a
+ * shirt you need in ten minutes. Nobody waits on the weekly brief, so its
+ * extraction and checking calls can go this way. The research loop cannot:
+ * each of its turns depends on the last, and a batch request is answered
+ * once, with no back-and-forth.
+ *
+ * The rest of the code still sees an ordinary ToolCaller. Calls made in the
+ * same moment (code that starts many calls together, then waits for them all)
+ * are collected into one batch. Each request is named by its `id` (the
+ * batch's `custom_id`), because answers come back in any order.
+ */
+
+/** What the caller needs to know about its batches, for the run's summary. Numbers only. */
+export interface BatchStats {
+  batches: number;
+  requests: number;
+  /** Requests that came back answered. The rest returned `unavailable`. */
+  answered: number;
+  /** Requests that errored, expired or were cancelled, or whose batch failed or ran out of time. */
+  notAnswered: number;
+  /** Total time spent waiting for batches to finish. */
+  waitedMs: number;
+}
+
+export interface BatchCallerOptions {
+  /** How often to ask whether a batch has finished. */
+  pollMs: number;
+  /** How long to wait for one batch before cancelling it. */
+  maxWaitMs: number;
+  /**
+   * How long all batches together may take. After that, new calls return
+   * `unavailable` at once, so the job always ends inside its time limit.
+   */
+  totalWaitMs: number;
+  /** For tests. */
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+/** Turns an id into one the batch service accepts: 1 to 64 letters, digits, hyphens or underscores. */
+export function batchId(id: string | undefined, fallback: string): string {
+  const clean = (id ?? "").replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 56);
+  return clean === "" ? fallback : clean;
+}
+
+/**
+ * Collects calls made in the same moment and hands them to `send` as one
+ * batch. `send` answers with a result for each id it could; any id left out
+ * gets `unavailable`. Exported for tests; the provider's version is below.
+ */
+export function collectIntoBatches(
+  send: (entries: Array<{ id: string; request: ToolRequest }>) => Promise<Map<string, ToolResult>>,
+): ToolCaller {
+  let waiting: Array<{ id: string; request: ToolRequest; resolve: (r: ToolResult) => void }> = [];
+  let counter = 0;
+  const flush = async () => {
+    const entries = waiting;
+    waiting = [];
+    let results = new Map<string, ToolResult>();
+    try {
+      results = await send(entries.map(({ id, request }) => ({ id, request })));
+    } catch {
+      // Discarded on purpose (CLAUDE.md, hard rule 2). Every call in the batch reports unavailable.
+    }
+    for (const entry of entries) entry.resolve(results.get(entry.id) ?? { ok: false, reason: "unavailable" });
+  };
+  return (request) =>
+    new Promise<ToolResult>((resolve) => {
+      counter += 1;
+      // Ids must be unique within a batch: a repeat gets a number added.
+      let id = batchId(request.id, `call-${counter}`);
+      if (waiting.some((w) => w.id === id)) id = `${id}-${counter}`;
+      // The first call in a batch schedules the send for after every call made in the same moment.
+      if (waiting.length === 0) setTimeout(() => void flush(), 0);
+      waiting.push({ id, request, resolve });
+    });
+}
+
+/**
+ * A ToolCaller that sends its calls through the provider's batch service.
+ * Returns the stats object too, which it keeps up to date.
+ */
+export function batchToolCaller(apiKey: string, options: BatchCallerOptions): { caller: ToolCaller; stats: BatchStats } {
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = options.now ?? (() => Date.now());
+  const stats: BatchStats = { batches: 0, requests: 0, answered: 0, notAnswered: 0, waitedMs: 0 };
+  // The library may retry its own status checks: they are free. It must never write to the log.
+  const client = new Anthropic({ apiKey, maxRetries: 2, logLevel: "off" });
+
+  const send = async (entries: Array<{ id: string; request: ToolRequest }>): Promise<Map<string, ToolResult>> => {
+    const results = new Map<string, ToolResult>();
+    stats.requests += entries.length;
+    const remaining = options.totalWaitMs - stats.waitedMs;
+    if (remaining <= 0) {
+      stats.notAnswered += entries.length;
+      return results;
+    }
+    const started = now();
+    try {
+      stats.batches += 1;
+      const batch = await client.messages.batches.create({
+        requests: entries.map(({ id, request }) => ({ custom_id: id, params: toolParams(request) })),
+      });
+      const deadline = started + Math.min(options.maxWaitMs, remaining);
+      let status = batch.processing_status;
+      let cancelled = false;
+      while (status !== "ended") {
+        // Out of time: cancel, then keep checking briefly so finished answers are still collected.
+        if (!cancelled && now() >= deadline) {
+          cancelled = true;
+          await client.messages.batches.cancel(batch.id).catch(() => undefined);
+        }
+        if (cancelled && now() >= deadline + options.pollMs * 10) break;
+        await sleep(options.pollMs);
+        status = await client.messages.batches
+          .retrieve(batch.id)
+          .then((b) => b.processing_status)
+          .catch(() => status);
+      }
+      if (status === "ended") {
+        const byId = new Map(entries.map((e) => [e.id, e.request]));
+        for await (const line of await client.messages.batches.results(batch.id)) {
+          const request = byId.get(line.custom_id);
+          if (request && line.result.type === "succeeded") results.set(line.custom_id, readToolReply(line.result.message, request.tool.name));
+        }
+      }
+    } catch {
+      // Discarded on purpose (CLAUDE.md, hard rule 2). What was not collected reports unavailable.
+    } finally {
+      stats.waitedMs += now() - started;
+    }
+    stats.answered += results.size;
+    stats.notAnswered += entries.length - results.size;
+    return results;
+  };
+
+  return { caller: collectIntoBatches(send), stats };
 }
 
 /*

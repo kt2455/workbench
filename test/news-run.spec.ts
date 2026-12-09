@@ -3,7 +3,7 @@ import { ITEM_END, MAX_FEED_CHARS, MAX_PAGE_CHARS, type Fetcher } from "../src/n
 import { CONTINUED, DEFAULT_INTERESTS, lastWeek, parseWindow, placeInWindow, runBrief, splitForExtraction, summarise } from "../src/news/run";
 import type { AgentSettings } from "../src/news/settings";
 import type { Source } from "../src/news/sources";
-import type { AgentTurnRequest, AgentTurnResult, ModelRequest, ModelResult, ToolRequest, ToolResult } from "../src/provider";
+import { collectIntoBatches, type AgentTurnRequest, type AgentTurnResult, type ModelRequest, type ModelResult, type ToolCaller, type ToolRequest, type ToolResult } from "../src/provider";
 
 // Invented sources on reserved example domains. Nothing real is contacted.
 const SOURCES: Source[] = [
@@ -27,6 +27,12 @@ const SETTINGS: AgentSettings = {
   draftReserveUsd: 0,
   maxModelCalls: 10,
   maxOutputTokens: 4000,
+  // One call at a time, at the normal price. The batch tests below switch this on.
+  useBatches: false,
+  batchPriceFactor: 0.5,
+  batchPollSeconds: 30,
+  batchMaxWaitMinutes: 60,
+  batchTotalWaitMinutes: 150,
 };
 
 const WINDOW = { from: "2026-11-27", to: "2026-12-03" };
@@ -788,5 +794,76 @@ describe("dates", () => {
     expect(placeInWindow("2026-12-03", WINDOW)).toBe("in_window");
     expect(placeInWindow("2026-12-04", WINDOW)).toBe("outside_window");
     expect(placeInWindow(null, WINDOW)).toBe("undated");
+  });
+});
+
+describe("batches (CCA-20)", () => {
+  const BATCHED = { ...SETTINGS, useBatches: true };
+
+  /**
+   * Wraps the stand-in in the real batch collector. Each batch is recorded by
+   * its ids, and answered in reverse order, as the service may do.
+   */
+  function batched(inner: ToolCaller, drop: (id: string) => boolean = () => false) {
+    const batches: string[][] = [];
+    const caller = collectIntoBatches(async (entries) => {
+      batches.push(entries.map((e) => e.id));
+      const out = new Map<string, ToolResult>();
+      for (const e of [...entries].reverse()) if (!drop(e.id)) out.set(e.id, await inner(e.request));
+      return out;
+    });
+    return { caller, batches };
+  }
+  const run = (toolCaller: ToolCaller, settings: Partial<AgentSettings> = {}) =>
+    runBrief({ turnCaller: loopModel().caller, toolCaller, settings: { ...BATCHED, ...settings }, window: WINDOW, fetcher: web, sources: SOURCES });
+
+  it("sends every first extraction call in one batch, then the retries, then the checks", async () => {
+    const b = batched(extractModel().caller);
+    const result = await run(b.caller);
+    expect(b.batches).toEqual([["extract-p0-0", "extract-p1-0"], ["retry-p0-0"], ["verify-p0-0"]]);
+    // The same claims, in page order, as without batches, although the answers came back reversed.
+    expect(result.claims.map((c) => [c.source_id, c.window])).toEqual([
+      ["acme-log", "in_window"],
+      ["acme-log", "outside_window"],
+      ["pundit", "undated"],
+    ]);
+    expect(result.claims[0].verification?.verdict).toBe("supported");
+  });
+
+  it("charges batched calls at the batch price, and the loop at the normal one", async () => {
+    const result = await run(batched(extractModel().caller).caller);
+    // Half of the unbatched figures in "adds up the loop and extraction spend".
+    expect(result.agent.spentUsd).toBeCloseTo(0.016);
+    expect(result.extractSpentUsd).toBeCloseTo(0.000575 / 2, 5);
+    expect(result.verifySpentUsd).toBeCloseTo(0.00013 / 2, 5);
+  });
+
+  it("sends a call the batch did not answer once more, in the next batch", async () => {
+    let dropped = false;
+    const b = batched(extractModel().caller, (id) => {
+      if (id !== "extract-p1-0" || dropped) return false;
+      dropped = true;
+      return true;
+    });
+    const result = await run(b.caller);
+    expect(b.batches[1]).toEqual(expect.arrayContaining(["resend-p1-0", "retry-p0-0"]));
+    expect(result.extractionRetries.resent).toBe(1);
+    expect(result.extractionGaps).toEqual([]);
+    expect(result.claims.some((c) => c.source_id === "pundit")).toBe(true);
+  });
+
+  it("records a gap when the second try gets no answer either", async () => {
+    const result = await run(batched(extractModel().caller, (id) => id.endsWith("p1-0")).caller);
+    expect(result.extractionGaps).toEqual([{ url: "https://pundit.example/feed", sourceId: "pundit", reason: "unavailable" }]);
+    expect(result.extractionRetries.resent).toBe(1);
+  });
+
+  it("books each call's worst case, so calls out at once cannot pass the cap together", async () => {
+    // The loop spends $0.016. One batched page's worst case is about $0.003, so $0.0205 leaves room for one, not two.
+    const inner = extractModel();
+    const result = await run(batched(inner.caller).caller, { runSpendCapUsd: 0.0205, extractReserveUsd: 0, maxOutputTokens: 100 });
+    expect(inner.requests).toHaveLength(1);
+    expect(result.pages.map((p) => p.parts[0].gap)).toEqual([null, "skipped_at_spend_cap"]);
+    expect(result.totalSpentUsd).toBeLessThanOrEqual(0.0205);
   });
 });

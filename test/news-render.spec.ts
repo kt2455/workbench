@@ -59,7 +59,7 @@ function run(over: Partial<BriefRun> = {}): BriefRun {
     extractionGaps: [],
     sourcesNotRead: ["quiet-co"],
     pages: [],
-    extractionRetries: { calls: 0, wholeReplies: 0, wholeRepliesFixed: 0, claimsSentBack: 0, claimsFixed: 0, claimsStillRejected: 0, claimsDropped: 0, extraClaimsIgnored: 0 },
+    extractionRetries: { calls: 0, wholeReplies: 0, wholeRepliesFixed: 0, claimsSentBack: 0, claimsFixed: 0, claimsStillRejected: 0, claimsDropped: 0, extraClaimsIgnored: 0, resent: 0 },
     verdicts: { supported: 3, overstated: 1, wrong_date: 0, not_supported: 0, unverified: 1 },
     rejectedByPattern: { plan_as_fact: 1 },
     verifierProblems: 0,

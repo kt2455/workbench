@@ -124,9 +124,10 @@ export function verifyMessage(pageText: string, claims: readonly ClaimToCheck[])
 export async function verifyClaims(
   pageText: string,
   claims: readonly ClaimToCheck[],
-  options: { model: string; caller: ToolCaller },
+  options: { model: string; caller: ToolCaller; id?: string },
 ): Promise<VerifyResult> {
   const result = await options.caller({
+    id: options.id,
     model: options.model,
     system: VERIFY_PROMPT.text,
     user: verifyMessage(pageText, claims),

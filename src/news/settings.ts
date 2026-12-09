@@ -28,6 +28,15 @@
  * is judgment. It was added later on 2026-12-09, inside the same $2.00 cap: the
  * verifier's $0.50 reserve is split, $0.20 for the verifier (run 8 spent $0.06
  * on it) and $0.30 for the drafter (one call; worst case about $0.22).
+ *
+ * Batches (CCA-20): with `useBatches` on, extraction and verification go
+ * through the provider's batch service at half price (`batchPriceFactor`,
+ * checked 2026-12-09 for Haiku 5.5: $0.05 in and $0.25 out per million). The
+ * loop and the drafter do not: the loop is a conversation, and the drafter is
+ * one call that a batch would only delay. Most batches finish within an hour;
+ * the service allows 24. A batch that runs past `batchMaxWaitMinutes` is
+ * cancelled, and after `batchTotalWaitMinutes` no new batch is sent, so the
+ * job ends inside its time limit in the news-brief repository.
  */
 
 export interface ModelPrices {
@@ -60,6 +69,13 @@ export interface AgentSettings {
   maxModelCalls: number;
   /** Ceiling on each loop reply. */
   maxOutputTokens: number;
+  /** Send extraction and verification through the batch service. */
+  useBatches: boolean;
+  /** What a batched call costs as a share of the normal price. */
+  batchPriceFactor: number;
+  batchPollSeconds: number;
+  batchMaxWaitMinutes: number;
+  batchTotalWaitMinutes: number;
 }
 
 export const NEWS_AGENT_SETTINGS: AgentSettings = {
@@ -77,4 +93,9 @@ export const NEWS_AGENT_SETTINGS: AgentSettings = {
   draftReserveUsd: 0.3,
   maxModelCalls: 60,
   maxOutputTokens: 8000,
+  useBatches: true,
+  batchPriceFactor: 0.5,
+  batchPollSeconds: 30,
+  batchMaxWaitMinutes: 60,
+  batchTotalWaitMinutes: 150,
 };

@@ -216,9 +216,10 @@ export function extractionMessage(page: SourcePage, previous?: PreviousAttempt):
 /** Asks the model for the page's claims, then checks every one. */
 export async function extractClaims(
   page: SourcePage,
-  options: { model: string; caller: ToolCaller; previous?: PreviousAttempt },
+  options: { model: string; caller: ToolCaller; previous?: PreviousAttempt; id?: string },
 ): Promise<ExtractionResult> {
   const result = await options.caller({
+    id: options.id,
     model: options.model,
     system: CLAIMS_PROMPT.text,
     user: extractionMessage(page, options.previous),
