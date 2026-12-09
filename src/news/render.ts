@@ -306,8 +306,10 @@ export function renderBrief(run: BriefRun, options: { sources?: readonly Source[
     }
   }
 
+  const failedIds = new Set(run.agent.failures.flatMap((f) => (f.sourceId ? [f.sourceId] : [])));
   const gaps: string[] = [];
-  for (const id of run.sourcesNotRead) gaps.push(`- Not read: ${escapeText(name(id))}`);
+  // A source that failed gets its failure line below, which says more than "not read".
+  for (const id of run.sourcesNotRead) if (!failedIds.has(id)) gaps.push(`- Not read: ${escapeText(name(id))}`);
   for (const f of run.agent.failures) gaps.push(failureLine(f, f.sourceId ? name(f.sourceId) : f.url));
   const skippedParts = run.pages.flatMap((p) => p.parts.filter((x) => x.gap !== null).map(() => p));
   const bySource = new Map<string, number>();
@@ -327,20 +329,20 @@ export function renderBrief(run: BriefRun, options: { sources?: readonly Source[
   }
 
   // One row per source, so a source with nothing new this week is never mistaken for one that was not read.
-  const failedIds = new Set(run.agent.failures.map((f) => f.sourceId));
   const pagesBy = new Map<string, number>();
   for (const p of run.pages) pagesBy.set(p.sourceId, (pagesBy.get(p.sourceId) ?? 0) + 1);
   const rows = sources.map((s) => {
     const pages = pagesBy.get(s.id) ?? 0;
     const claims = inWindow.filter((c) => c.source_id === s.id).length;
+    const failed = failedIds.has(s.id) ? "; a page failed (see coverage gaps)" : "";
     const result =
       pages === 0
-        ? failedIds.has(s.id)
+        ? failed
           ? "Could not read (see coverage gaps)"
           : "Not read"
         : claims === 0
-          ? `Read (${plural(pages, "page")}), nothing new this week`
-          : `Read (${plural(pages, "page")}), ${plural(claims, "claim")} found this week${failedIds.has(s.id) ? "; a page failed (see coverage gaps)" : ""}`;
+          ? `Read (${plural(pages, "page")}), nothing new this week${failed}`
+          : `Read (${plural(pages, "page")}), ${plural(claims, "claim")} found this week${failed}`;
     return `| ${escapeText(s.name)} | ${escapeText(GROUP_WORDS[s.group] ?? s.group)} | ${result} |`;
   });
   out.push(`## Every source this week`);
