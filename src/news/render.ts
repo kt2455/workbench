@@ -15,7 +15,11 @@
  *   - "Needs your eye": claims the verifier rejected, with its reason and
  *     the supporting words, then claims it could not check. These are the ones
  *     to look at before trusting the brief (CCA-19's escalation rule).
- *   - "Coverage gaps": sources not read, failed fetches, parts not extracted.
+ *   - "Coverage gaps": sources not read, failed fetches (what went wrong, what
+ *     was tried, what to do next), parts not extracted, and readers that ran
+ *     out of budget before their closing note (CCA-22).
+ *   - "Every source this week": one row per source, so "nothing new" is never
+ *     confused with "could not read" (CCA-22).
  *   - This week's claims, by kind of source (changelogs, company blogs,
  *     trade press, commentary), then by source, newest first, folded away
  *     under the front page when there is one. Commentary is labelled, never
@@ -29,6 +33,7 @@
  * its own. GitHub still turns a bare web address in a claim into a link.
  */
 
+import type { FetchFailure } from "./agent";
 import type { BriefClaim, BriefRun } from "./run";
 import { SOURCES, type Source, type SourceGroup } from "./sources";
 
@@ -38,6 +43,21 @@ const GROUPS: Array<{ group: SourceGroup; heading: string }> = [
   { group: "trade_press", heading: "Industry news (trade press)" },
   { group: "commentary", heading: "Commentary (opinion and analysis, not announcements)" },
 ];
+
+const GROUP_WORDS: Record<string, string> = {
+  changelog: "Changelog",
+  company: "Company blog",
+  trade_press: "Trade press",
+  commentary: "Commentary",
+};
+
+const READER_WORDS: Record<string, string> = {
+  changelog: "changelogs",
+  company: "company blogs",
+  trade_press: "trade press",
+  commentary: "commentary",
+  follow_up: "follow-up",
+};
 
 const VERDICT_WORDS: Record<string, string> = {
   overstated: "Overstated",
@@ -104,6 +124,25 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 function claimLine(claim: BriefClaim): string {
   const date = claim.published_date ? `**${shortDate(claim.published_date)}** ` : "";
   return `- ${date}${escapeText(claim.claim)} (${link("source", claim.source_url)})`;
+}
+
+/**
+ * What to do about a fetch that still failed (CCA-22): an unfixed failure goes up with what went wrong, what
+ * was tried and a next step, so it can be acted on rather than just noticed.
+ */
+export function failureLine(f: FetchFailure, name: string): string {
+  const status = /HTTP (\d{3})/.exec(f.detail)?.[1];
+  const tried = f.retried === undefined ? "" : f.retried ? ", tried twice" : ", not retried because a second try would not help";
+  let next: string;
+  if (f.redirectedTo) next = `It redirected to ${escapeText(f.redirectedTo)}, outside the allowlist. If the source has moved, update its address.`;
+  else if (f.error === "unreachable" || (status && /^(429|5\d\d)$/.test(status)))
+    next = "The site was down or busy. Usually fine next week; if it repeats, look for another address.";
+  else if (status === "401" || status === "403") next = "The site refuses the job's requests. Look for a feed or another address for it.";
+  else if (status === "404" || status === "410") next = "The page is gone. Find the source's new address.";
+  else if (f.error === "not_text") next = "It is not a text page. Point the source at a web page or feed instead.";
+  else if (f.error === "too_many_redirects") next = "Open the address in a browser to see where it goes, then update it.";
+  else next = "Open the address in a browser to see what changed.";
+  return `- Could not fetch ${link(name, f.url)}: ${escapeText(f.detail)}${tried}. ${next}`;
 }
 
 /** Newest first; a stable order within a day. */
@@ -269,17 +308,52 @@ export function renderBrief(run: BriefRun, options: { sources?: readonly Source[
 
   const gaps: string[] = [];
   for (const id of run.sourcesNotRead) gaps.push(`- Not read: ${escapeText(name(id))}`);
-  for (const f of run.agent.failures) gaps.push(`- Could not fetch ${link(f.sourceId ? name(f.sourceId) : f.url, f.url)} (${escapeText(f.error)})`);
+  for (const f of run.agent.failures) gaps.push(failureLine(f, f.sourceId ? name(f.sourceId) : f.url));
   const skippedParts = run.pages.flatMap((p) => p.parts.filter((x) => x.gap !== null).map(() => p));
   const bySource = new Map<string, number>();
   for (const p of skippedParts) bySource.set(p.sourceId, (bySource.get(p.sourceId) ?? 0) + 1);
   for (const [id, n] of bySource) gaps.push(`- ${escapeText(name(id))}: ${plural(n, "part")} of a page could not be read for claims`);
+  for (const r of run.readers ?? []) {
+    if (r.noteSkipped)
+      gaps.push(
+        `- The ${escapeText(READER_WORDS[r.name] ?? r.name)} reader ran out of budget after opening all its sources, so it skipped its closing note, which is where it flags a page that tried to give it instructions.`,
+      );
+  }
   if (gaps.length > 0) {
     out.push(`## Coverage gaps`);
     out.push("");
     out.push(...gaps);
     out.push("");
   }
+
+  // One row per source, so a source with nothing new this week is never mistaken for one that was not read.
+  const failedIds = new Set(run.agent.failures.map((f) => f.sourceId));
+  const pagesBy = new Map<string, number>();
+  for (const p of run.pages) pagesBy.set(p.sourceId, (pagesBy.get(p.sourceId) ?? 0) + 1);
+  const rows = sources.map((s) => {
+    const pages = pagesBy.get(s.id) ?? 0;
+    const claims = inWindow.filter((c) => c.source_id === s.id).length;
+    const result =
+      pages === 0
+        ? failedIds.has(s.id)
+          ? "Could not read (see coverage gaps)"
+          : "Not read"
+        : claims === 0
+          ? `Read (${plural(pages, "page")}), nothing new this week`
+          : `Read (${plural(pages, "page")}), ${plural(claims, "claim")} found this week${failedIds.has(s.id) ? "; a page failed (see coverage gaps)" : ""}`;
+    return `| ${escapeText(s.name)} | ${escapeText(GROUP_WORDS[s.group] ?? s.group)} | ${result} |`;
+  });
+  out.push(`## Every source this week`);
+  out.push("");
+  out.push("<details>");
+  out.push(`<summary>${sourcesRead} of ${sources.length} read: what each one gave</summary>`);
+  out.push("");
+  out.push("| Source | Kind | Result |");
+  out.push("|---|---|---|");
+  out.push(...rows);
+  out.push("");
+  out.push("</details>");
+  out.push("");
 
   // Under a front page, the full list is folded away, one heading level down.
   const h2 = draft ? "###" : "##";
