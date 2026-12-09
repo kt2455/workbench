@@ -4,6 +4,8 @@
  * one spend cap.
  *
  *   1. runAgent (src/news/agent.ts) decides which allowlisted pages to read.
+ *      With `splitByGroup`, the coordinator (src/news/coordinator.ts) runs one
+ *      such loop per kind of source, at the same time (CCA-21).
  *   2. extractClaims (src/news/claims.ts) turns each page into checked claims.
  *      A failure a second try can fix (a form filled in wrong, an excerpt not
  *      copied word for word) gets one retry, with the page, the failed output
@@ -30,6 +32,7 @@
 
 import type { AgentTurnCaller, ModelCaller, ToolCaller } from "../provider";
 import { runAgent, type RunReport } from "./agent";
+import { runReaders, type ReaderResult } from "./coordinator";
 import {
   CLAIMS_PROMPT,
   extractClaims,
@@ -237,6 +240,8 @@ export interface BriefRun {
   rejectedByReason: Partial<Record<RejectReason | "dropped_on_retry", number>>;
   /** Pages (or parts of a long page) whose extraction failed or was skipped. */
   extractionGaps: Array<{ url: string; sourceId: string; reason: string }>;
+  /** With `splitByGroup`: each reader's budget and result, in a fixed order. Null when one loop read everything. */
+  readers: ReaderResult[] | null;
   /** Sources with no page read at all this run: the brief's coverage-gaps line. */
   sourcesNotRead: string[];
   /** Every page read, split into the parts extraction saw. */
@@ -270,6 +275,8 @@ export interface BriefOptions {
   toolCaller: ToolCaller;
   /** For the drafter, which replies in JSON rather than through a forced tool call. Without it, no front page. */
   modelCaller?: ModelCaller;
+  /** Told about each reader as it finishes, when the research is split (the crash-recovery manifest). */
+  onReader?: (reader: ReaderResult, report: RunReport) => void;
   /** What Kyle wants the front page to favour. Kept in the private news-brief repository. */
   interests?: string;
   settings: AgentSettings;
@@ -302,14 +309,23 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
   const loopCap = Math.max(0, settings.runSpendCapUsd - settings.extractReserveUsd - settings.verifyReserveUsd - settings.draftReserveUsd);
   const extractCap = Math.max(0, settings.runSpendCapUsd - settings.verifyReserveUsd - settings.draftReserveUsd);
   const verifyCap = Math.max(0, settings.runSpendCapUsd - settings.draftReserveUsd);
-  const report = await runAgent({
+  const loopOptions = {
     caller: options.turnCaller,
     settings: { ...settings, runSpendCapUsd: loopCap },
     window,
     fetcher: options.fetcher,
     sources,
     retryDelayMs: options.retryDelayMs,
-  });
+  };
+  let readers: ReaderResult[] | null = null;
+  let report: RunReport;
+  if (settings.splitByGroup) {
+    const split = await runReaders({ ...loopOptions, onReader: options.onReader });
+    report = split.report;
+    readers = split.readers;
+  } else {
+    report = await runAgent(loopOptions);
+  }
 
   // With batches on, extraction and verification cost a share of the normal price (src/news/settings.ts).
   const factor = settings.useBatches ? settings.batchPriceFactor : 1;
@@ -637,6 +653,7 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
     claims,
     rejectedByReason,
     extractionGaps,
+    readers,
     sourcesNotRead: sources.filter((s) => !read.has(s.id)).map((s) => s.id),
     pages: briefPages,
     extractionRetries: retries,
@@ -687,6 +704,13 @@ export function summarise(run: BriefRun): string {
   return [
     `Window: ${run.window.from} to ${run.window.to}`,
     `Outcome: ${run.agent.outcome} after ${run.agent.modelCalls} model calls`,
+    ...(run.readers
+      ? [
+          `Readers: ${run.readers
+            .map((r) => `${r.name} ${r.outcome.replace(/_/g, " ")}, ${r.modelCalls} calls, ${r.pagesRead} pages, $${r.spentUsd.toFixed(4)} of $${r.budgetUsd.toFixed(2)}`)
+            .join("; ")}`,
+        ]
+      : []),
     `Pages read: ${run.agent.pagesRead}; fetches refused by the allowlist: ${run.agent.blocked.length}; failed after retry: ${run.agent.failures.length}`,
     `Claims: ${count("in_window")} in the window, ${count("undated")} undated, ${count("outside_window")} outside it`,
     `Claims set aside: ${rejected || "none"}`,

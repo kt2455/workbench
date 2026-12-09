@@ -105,6 +105,8 @@ export interface RunOptions {
   window: { from: string; to: string };
   fetcher?: Fetcher;
   sources?: readonly Source[];
+  /** The most pages this loop may open. Defaults to MAX_FETCHES; a reader gets its share (src/news/coordinator.ts). */
+  maxFetches?: number;
   /** Overrides both retry pauses (tests set 0). */
   retryDelayMs?: number;
 }
@@ -134,13 +136,13 @@ type PreToolDecision = { allow: true; url: string; source: Source } | { allow: f
 /** The pre-tool-use hook. Exported so it can be tested on its own. */
 export function preToolUse(
   call: Extract<AgentBlock, { type: "tool_call" }>,
-  state: { fetches: number },
+  state: { fetches: number; maxFetches?: number },
   sources: readonly Source[] = SOURCES,
 ): PreToolDecision {
   if (call.name !== FETCH_TOOL.name) {
     return { allow: false, reason: "unknown_tool", message: `There is no tool called ${call.name}.` };
   }
-  if (state.fetches >= MAX_FETCHES) {
+  if (state.fetches >= (state.maxFetches ?? MAX_FETCHES)) {
     return { allow: false, reason: "fetch_cap", message: "The page limit for this run is reached. Write your final note now." };
   }
   const url = typeof call.input === "object" && call.input !== null ? (call.input as { url?: unknown }).url : undefined;
@@ -184,7 +186,7 @@ export async function runAgent(options: RunOptions): Promise<RunReport> {
   };
   const messages: AgentMessage[] = [{ role: "user", content: [{ type: "text", text: taskMessage(window, sources) }] }];
   const byUrl = new Map<string, FetchedPage>();
-  const state = { fetches: 0 };
+  const state = { fetches: 0, maxFetches: options.maxFetches ?? MAX_FETCHES };
   const task = messages[0].content[0];
   let lastPromptTokens = roughTokens(AGENT_PROMPT.text.length + (task.type === "text" ? task.text.length : 0) + 2000);
   /** Addresses already fetched or being fetched, so two calls in one turn never fetch the same page twice. */
