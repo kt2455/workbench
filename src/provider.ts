@@ -300,9 +300,11 @@ export function batchToolCaller(apiKey: string, options: BatchCallerOptions): { 
       const batch = await client.messages.batches
         .create({ requests: entries.map(({ id, request }) => ({ custom_id: id, params: toolParams(request) })) }, { maxRetries: 0 })
         .catch((error: unknown) => {
-          // A reply from the service (an error status) means no batch was made. No reply at all
-          // (a lost connection, a timeout) means one may have been.
-          if (!(error instanceof Anthropic.APIError && typeof error.status === "number")) mayExist = true;
+          // A refusal from the service (a 4xx status other than 408) means no batch was made. Anything
+          // else (no reply, a timeout, a server or gateway error) means one may have been.
+          const status = error instanceof Anthropic.APIError ? error.status : undefined;
+          const refused = typeof status === "number" && status >= 400 && status < 500 && status !== 408;
+          if (!refused) mayExist = true;
           throw error;
         });
       mayExist = true;

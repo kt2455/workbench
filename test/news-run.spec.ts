@@ -874,6 +874,24 @@ describe("batches (CCA-20)", () => {
     expect(result.extractSpentUsd).toBeGreaterThan(0.0025);
   });
 
+  it("does not ask the verifier twice when its first answer may have been charged", async () => {
+    const inner = extractModel();
+    const ids: string[] = [];
+    const caller = collectIntoBatches(async (entries) => {
+      const out = new Map<string, ToolResult>();
+      for (const e of entries) {
+        ids.push(e.id);
+        out.set(e.id, e.id.startsWith("verify-") ? { ok: false, reason: "unavailable", maybeCharged: true } : await inner.caller(e.request));
+      }
+      return out;
+    });
+    const result = await run(caller);
+    expect(ids.filter((id) => id.includes("verify"))).toEqual(["verify-p0-0"]);
+    expect(result.claims[0].verification?.verdict).toBe("unverified");
+    // Counted at its worst case at half price, far above a real verifier call's $0.000065.
+    expect(result.verifySpentUsd).toBeGreaterThan(0.001);
+  });
+
   it("books each call's worst case, so calls out at once cannot pass the cap together", async () => {
     // The loop spends $0.016. One batched page's worst case is about $0.003, so $0.0205 leaves room for one, not two.
     const inner = extractModel();

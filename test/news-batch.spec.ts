@@ -184,6 +184,24 @@ describe("batchToolCaller (the wall socket's batch service)", () => {
     expect(stats.maybeCharged).toBe(0);
   });
 
+  it("treats a server or gateway error on sending as a batch that may exist", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ type: "error", error: { type: "api_error", message: "x" } }), {
+        status: 504,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const { caller } = batchToolCaller("k", { pollMs: 1000, maxWaitMs: 60_000, stopAfterMs: 120_000, ...clock() });
+    expect(await caller(request("a"))).toEqual({ ok: false, reason: "unavailable", maybeCharged: true });
+  });
+
+  it("cancels a running batch at the stop time, before its own wait is up", async () => {
+    const calls = fakeService(["in_progress", "in_progress", "in_progress", "ended", "ended"], []);
+    const { caller } = batchToolCaller("k", { pollMs: 1000, maxWaitMs: 60_000, stopAfterMs: 2000, ...clock() });
+    await caller(request("a"));
+    expect(calls.some((c) => c.url.endsWith("/cancel"))).toBe(true);
+  });
+
   it("sends nothing once its time from the start of the run is used up", async () => {
     const calls = fakeService(["ended", "ended"], []);
     const { caller, stats } = batchToolCaller("k", { pollMs: 1000, maxWaitMs: 60_000, stopAfterMs: 1000, ...clock() });
