@@ -202,6 +202,17 @@ describe("the coordinator (CCA-21)", () => {
     expect(saved.find((r) => r.name === "company")?.noteSkipped).toBe(true);
   });
 
+  it("still reports the stop when a reader ran out of budget before opening all its sources", async () => {
+    // The changelog reader opens only Acme's long page, then cannot afford its next call with Bolt unopened.
+    const long: Fetcher = async (url) =>
+      url.startsWith("https://acme.example/")
+        ? new Response(`Acme news\n2026-11-30\n${"Long story. ".repeat(4000)}`, { headers: { "content-type": "text/plain" } })
+        : web(url, {});
+    const model = readerModel({ pick: (url, starts) => url !== "https://bolt.example/changelog" || starts.length === 1 });
+    const { readers } = await coordinate(model, { fetcher: long, settings: { ...SETTINGS, runSpendCapUsd: 0.1 } });
+    expect(readers.find((r) => r.name === "changelog")).toMatchObject({ outcome: "stopped_at_spend_cap", noteSkipped: false, pagesRead: 1 });
+  });
+
   it("tells the caller about each reader as it finishes, for the crash-recovery manifest", async () => {
     const saved: string[] = [];
     await coordinate(readerModel(), { onReader: (reader) => saved.push(reader.name) });

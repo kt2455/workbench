@@ -40,9 +40,10 @@ export interface ReaderResult {
   /** The outcome the run counts. See noteSkipped. */
   outcome: RunOutcome;
   /**
-   * True when the reader stopped at its budget after opening every one of its sources. It then counts as
-   * finished (Kyle's choice, 2026-12-09): nothing was missed, only its closing note, which is where it would
-   * flag a page that tried to give it instructions. The summary and the brief say so.
+   * True when the reader stopped at its budget after opening at least one page from each of its sources. It
+   * then counts as finished (Kyle's choice, 2026-12-09): no source is a gap, though it may not have followed
+   * every link it meant to, and it skipped its closing note, which is where it would flag a page that tried to
+   * give it instructions. The summary and the brief say so.
    */
   noteSkipped: boolean;
   modelCalls: number;
