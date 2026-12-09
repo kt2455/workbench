@@ -34,6 +34,11 @@
  * while the loop stopped at its $1.20 share. Now extraction keeps $0.15, the
  * verifier $0.10, and the loop's share is $1.45. The cap is unchanged.
  *
+ * The coordinator (CCA-21, src/news/coordinator.ts): with `splitByGroup`, the
+ * loop's share is split among four readers, one per kind of source, by number
+ * of sources, and so are the page limit and `maxModelCalls`. What they leave
+ * unspent pays for one follow-up reader if a source went unopened.
+ *
  * Batches (CCA-20): with `useBatches` on, extraction and verification go
  * through the provider's batch service at half price (`batchPriceFactor`,
  * checked 2026-12-09 for Haiku 5.5: $0.05 in and $0.25 out per million). The
@@ -84,6 +89,8 @@ export interface AgentSettings {
   maxModelCalls: number;
   /** Ceiling on each loop reply. */
   maxOutputTokens: number;
+  /** Split the research among readers, one per kind of source, run at the same time (src/news/coordinator.ts). */
+  splitByGroup: boolean;
   /** Send extraction and verification through the batch service. */
   useBatches: boolean;
   /** What a batched call costs as a share of the normal price. */
@@ -108,6 +115,7 @@ export const NEWS_AGENT_SETTINGS: AgentSettings = {
   draftReserveUsd: 0.3,
   maxModelCalls: 60,
   maxOutputTokens: 8000,
+  splitByGroup: true,
   useBatches: true,
   batchPriceFactor: 0.5,
   batchPollSeconds: 30,

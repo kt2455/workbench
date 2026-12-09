@@ -46,6 +46,7 @@ const SETTINGS: AgentSettings = {
   maxModelCalls: 20,
   maxOutputTokens: 4000,
   // One call at a time, at the normal price. The batch tests below switch this on.
+  splitByGroup: false,
   useBatches: false,
   batchPriceFactor: 0.5,
   batchPollSeconds: 30,

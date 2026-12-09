@@ -57,6 +57,7 @@ function run(over: Partial<BriefRun> = {}): BriefRun {
     claims: CLAIMS,
     rejectedByReason: {},
     extractionGaps: [],
+    readers: null,
     sourcesNotRead: ["quiet-co"],
     pages: [],
     extractionRetries: { calls: 0, wholeReplies: 0, wholeRepliesFixed: 0, claimsSentBack: 0, claimsFixed: 0, claimsStillRejected: 0, claimsDropped: 0, extraClaimsIgnored: 0, resent: 0 },

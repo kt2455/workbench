@@ -60,6 +60,9 @@ if (settings.useBatches) {
   batchStats = batches.stats;
 }
 
+const outDir = process.env.OUT_DIR ?? "brief-output";
+mkdirSync(join(outDir, "readers"), { recursive: true });
+
 let run: BriefRun;
 try {
   run = await runBrief({
@@ -67,6 +70,11 @@ try {
     toolCaller,
     modelCaller: (request) => callModel(key, request),
     interests,
+    // The crash-recovery manifest (CCA-21): each reader's result is saved as soon as it finishes, so a run that
+    // stops later still leaves what was read. Page text, like run.json, so it stays in the private job results.
+    onReader: (reader, report) => {
+      writeFileSync(join(outDir, "readers", `${reader.name}.json`), `${JSON.stringify({ reader, report }, null, 2)}\n`);
+    },
     settings,
     window: parsed.window,
   });
@@ -76,8 +84,6 @@ try {
   process.exit(1);
 }
 
-const outDir = process.env.OUT_DIR ?? "brief-output";
-mkdirSync(outDir, { recursive: true });
 writeFileSync(join(outDir, "run.json"), `${JSON.stringify(run, null, 2)}\n`);
 // The readable brief. The news-brief job saves it in that private repository.
 writeFileSync(join(outDir, "brief.md"), renderBrief(run, { runDate: new Date().toISOString().slice(0, 10) }));
