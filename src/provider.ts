@@ -114,7 +114,13 @@ export type ToolResult =
   | { ok: true; input: unknown; inputTokens: number; outputTokens: number }
   /** `refused` and `truncated` as for ModelResult. `no_tool_call`: the reply did not use the tool. */
   | { ok: false; reason: "refused" | "truncated" | "no_tool_call"; inputTokens: number; outputTokens: number }
-  | { ok: false; reason: "unavailable" };
+  /**
+   * `maybeCharged`: only from the batch caller, when the request was in a batch
+   * whose answers could not all be collected. The provider may have answered
+   * it, and charged for it, without our seeing the answer. The caller should
+   * count its worst case as spent and not send it again.
+   */
+  | { ok: false; reason: "unavailable"; maybeCharged?: true };
 
 export type ToolCaller = (request: ToolRequest) => Promise<ToolResult>;
 
@@ -202,6 +208,8 @@ export interface BatchStats {
   answered: number;
   /** Requests that errored, expired or were cancelled, or whose batch failed or ran out of time. */
   notAnswered: number;
+  /** Of those, requests the provider may still have charged for (see ToolResult's `maybeCharged`). */
+  maybeCharged: number;
   /** Total time spent waiting for batches to finish. */
   waitedMs: number;
 }
@@ -212,10 +220,11 @@ export interface BatchCallerOptions {
   /** How long to wait for one batch before cancelling it. */
   maxWaitMs: number;
   /**
-   * How long all batches together may take. After that, new calls return
-   * `unavailable` at once, so the job always ends inside its time limit.
+   * How long after this caller is made (the start of the run) batches may
+   * still be waited for. After that, a running batch is cancelled and new
+   * calls return `unavailable` at once, so the job ends inside its time limit.
    */
-  totalWaitMs: number;
+  stopAfterMs: number;
   /** For tests. */
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -235,6 +244,7 @@ export function batchId(id: string | undefined, fallback: string): string {
 export function collectIntoBatches(
   send: (entries: Array<{ id: string; request: ToolRequest }>) => Promise<Map<string, ToolResult>>,
 ): ToolCaller {
+  // An id `send` left out gets a plain `unavailable`; `send` puts a `maybeCharged` one in the map itself.
   let waiting: Array<{ id: string; request: ToolRequest; resolve: (r: ToolResult) => void }> = [];
   let counter = 0;
   const flush = async () => {
@@ -267,25 +277,36 @@ export function collectIntoBatches(
 export function batchToolCaller(apiKey: string, options: BatchCallerOptions): { caller: ToolCaller; stats: BatchStats } {
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = options.now ?? (() => Date.now());
-  const stats: BatchStats = { batches: 0, requests: 0, answered: 0, notAnswered: 0, waitedMs: 0 };
-  // The library may retry its own status checks: they are free. It must never write to the log.
-  const client = new Anthropic({ apiKey, maxRetries: 2, logLevel: "off" });
+  const stopAt = now() + options.stopAfterMs;
+  const stats: BatchStats = { batches: 0, requests: 0, answered: 0, notAnswered: 0, maybeCharged: 0, waitedMs: 0 };
+  // Status checks and downloads may be retried: they are free. Each gets a short time limit, so one
+  // stuck check cannot hold the job. The library must never write to the log.
+  const client = new Anthropic({ apiKey, maxRetries: 2, timeout: 60_000, logLevel: "off" });
 
   const send = async (entries: Array<{ id: string; request: ToolRequest }>): Promise<Map<string, ToolResult>> => {
     const results = new Map<string, ToolResult>();
     stats.requests += entries.length;
-    const remaining = options.totalWaitMs - stats.waitedMs;
-    if (remaining <= 0) {
+    if (now() >= stopAt) {
       stats.notAnswered += entries.length;
       return results;
     }
     const started = now();
+    // Once a batch may exist, any answer we fail to collect may still have been charged.
+    let mayExist = false;
+    let collected = false;
     try {
       stats.batches += 1;
-      const batch = await client.messages.batches.create({
-        requests: entries.map(({ id, request }) => ({ custom_id: id, params: toolParams(request) })),
-      });
-      const deadline = started + Math.min(options.maxWaitMs, remaining);
+      // Never retried: a second attempt after a lost reply would create, and pay for, a second batch.
+      const batch = await client.messages.batches
+        .create({ requests: entries.map(({ id, request }) => ({ custom_id: id, params: toolParams(request) })) }, { maxRetries: 0 })
+        .catch((error: unknown) => {
+          // A reply from the service (an error status) means no batch was made. No reply at all
+          // (a lost connection, a timeout) means one may have been.
+          if (!(error instanceof Anthropic.APIError && typeof error.status === "number")) mayExist = true;
+          throw error;
+        });
+      mayExist = true;
+      const deadline = Math.min(started + options.maxWaitMs, stopAt);
       let status = batch.processing_status;
       let cancelled = false;
       while (status !== "ended") {
@@ -307,14 +328,24 @@ export function batchToolCaller(apiKey: string, options: BatchCallerOptions): { 
           const request = byId.get(line.custom_id);
           if (request && line.result.type === "succeeded") results.set(line.custom_id, readToolReply(line.result.message, request.tool.name));
         }
+        // Every answer was read. Errored, expired and cancelled requests are not charged.
+        collected = true;
       }
     } catch {
-      // Discarded on purpose (CLAUDE.md, hard rule 2). What was not collected reports unavailable.
+      // Discarded on purpose (CLAUDE.md, hard rule 2).
     } finally {
       stats.waitedMs += now() - started;
     }
     stats.answered += results.size;
     stats.notAnswered += entries.length - results.size;
+    if (mayExist && !collected) {
+      for (const { id } of entries) {
+        if (!results.has(id)) {
+          results.set(id, { ok: false, reason: "unavailable", maybeCharged: true });
+          stats.maybeCharged += 1;
+        }
+      }
+    }
     return results;
   };
 

@@ -16,9 +16,9 @@
  * page to favour, kept in the private news-brief repository; without it, the
  * front page uses a general reader.
  *
- * With batches on (src/news/settings.ts), the job can wait up to
- * `batchTotalWaitMinutes` for the batch service, so its time limit in the
- * news-brief repository must allow for that.
+ * With batches on (src/news/settings.ts), the job can wait for the batch
+ * service until `batchStopAfterMinutes` after the start, so its time limit in
+ * the news-brief repository must allow for that.
  *
  * Build and run: npm run news-brief:build && node dist/news-brief.mjs
  */
@@ -54,7 +54,7 @@ if (settings.useBatches) {
   const batches = batchToolCaller(key, {
     pollMs: settings.batchPollSeconds * 1000,
     maxWaitMs: settings.batchMaxWaitMinutes * 60_000,
-    totalWaitMs: settings.batchTotalWaitMinutes * 60_000,
+    stopAfterMs: settings.batchStopAfterMinutes * 60_000,
   });
   toolCaller = batches.caller;
   batchStats = batches.stats;
@@ -83,7 +83,7 @@ writeFileSync(join(outDir, "run.json"), `${JSON.stringify(run, null, 2)}\n`);
 writeFileSync(join(outDir, "brief.md"), renderBrief(run, { runDate: new Date().toISOString().slice(0, 10) }));
 
 const batchLine = batchStats
-  ? `Batches: ${batchStats.batches} sent, ${batchStats.requests} requests, ${batchStats.answered} answered, ${batchStats.notAnswered} not answered; waited ${Math.round(batchStats.waitedMs / 60_000)} min`
+  ? `Batches: ${batchStats.batches} sent, ${batchStats.requests} requests, ${batchStats.answered} answered, ${batchStats.notAnswered} not answered (${batchStats.maybeCharged} possibly charged); waited ${Math.round(batchStats.waitedMs / 60_000)} min`
   : "Batches: off";
 const summary = `${summarise(run)}\n${batchLine}`;
 console.log(summary);

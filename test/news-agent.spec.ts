@@ -50,7 +50,7 @@ const SETTINGS: AgentSettings = {
   batchPriceFactor: 0.5,
   batchPollSeconds: 30,
   batchMaxWaitMinutes: 60,
-  batchTotalWaitMinutes: 150,
+  batchStopAfterMinutes: 120,
 };
 
 const WINDOW = { from: "2026-11-27", to: "2026-12-03" };

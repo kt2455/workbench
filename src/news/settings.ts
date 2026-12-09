@@ -35,8 +35,17 @@
  * loop and the drafter do not: the loop is a conversation, and the drafter is
  * one call that a batch would only delay. Most batches finish within an hour;
  * the service allows 24. A batch that runs past `batchMaxWaitMinutes` is
- * cancelled, and after `batchTotalWaitMinutes` no new batch is sent, so the
- * job ends inside its time limit in the news-brief repository.
+ * cancelled. `batchStopAfterMinutes` counts from the start of the run: after
+ * it, a running batch is cancelled and no new one is sent, so the job ends
+ * inside its 180-minute limit in the news-brief repository (a cancelled batch
+ * gets 5 more minutes of checks, then the front page, at most 5 minutes).
+ *
+ * With batches, a step's calls all start together, and each books its worst
+ * case against the cap before any answer comes back. So fewer parts may fit
+ * than when calls went one at a time and real costs, far below the worst
+ * case, came in as they went. At half price this matters only when the loop
+ * has used nearly all of its share; a part skipped this way is listed as a
+ * gap, as before.
  */
 
 export interface ModelPrices {
@@ -75,7 +84,7 @@ export interface AgentSettings {
   batchPriceFactor: number;
   batchPollSeconds: number;
   batchMaxWaitMinutes: number;
-  batchTotalWaitMinutes: number;
+  batchStopAfterMinutes: number;
 }
 
 export const NEWS_AGENT_SETTINGS: AgentSettings = {
@@ -97,5 +106,5 @@ export const NEWS_AGENT_SETTINGS: AgentSettings = {
   batchPriceFactor: 0.5,
   batchPollSeconds: 30,
   batchMaxWaitMinutes: 60,
-  batchTotalWaitMinutes: 150,
+  batchStopAfterMinutes: 120,
 };

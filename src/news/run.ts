@@ -352,6 +352,18 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
     resent: 0,
   };
 
+  /**
+   * Calls the batch caller could not collect an answer for, though the
+   * provider may have answered and charged for them (ToolResult's
+   * `maybeCharged`). Each counts at its worst case and is not sent again.
+   */
+  const maybeCharged = new Set<string>();
+  const toolCaller: ToolCaller = async (request) => {
+    const result = await options.toolCaller(request);
+    if (!result.ok && result.reason === "unavailable" && result.maybeCharged && request.id) maybeCharged.add(request.id);
+    return result;
+  };
+
   const briefPages: BriefPage[] = [];
   /** One call, booked against extraction's share of the cap. Null when it does not fit. */
   const extract = async (target: { url: string; text: string }, id: string, previous?: PreviousAttempt): Promise<ExtractionResult | null> => {
@@ -359,9 +371,9 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
       ? worstCallUsd(CLAIMS_PROMPT.text.length, extractionMessage(target, previous), EXTRACT_WORST_OUTPUT_TOKENS, prices) * factor
       : worstPage;
     if (!book(worst, extractCap)) return null;
-    const result = await extractClaims(target, { model: settings.extractModel, caller: options.toolCaller, previous, id });
+    const result = await extractClaims(target, { model: settings.extractModel, caller: toolCaller, previous, id });
     booked -= worst;
-    extractSpent += costUsd(result, prices) * factor;
+    extractSpent += maybeCharged.has(id) ? worst : costUsd(result, prices) * factor;
     return result;
   };
 
@@ -391,7 +403,7 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
     }
 
     // An outage, or a batch that did not answer in time: send the same request once more.
-    if (!result.ok && result.reason === "unavailable") {
+    if (!result.ok && result.reason === "unavailable" && !maybeCharged.has(`extract-${name}`)) {
       const again = await extract(target, `resend-${name}`);
       if (again !== null) {
         retries.resent += 1;
@@ -501,10 +513,10 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (!book(worst, verifyCap)) break;
       const id = `${attempt === 0 ? "verify" : "reverify"}-p${first.page}-${first.part}`;
-      result = await verifyClaims(record.text, toCheck, { model: settings.verifyModel, caller: options.toolCaller, id });
+      result = await verifyClaims(record.text, toCheck, { model: settings.verifyModel, caller: toolCaller, id });
       booked -= worst;
-      verifySpent += costUsd(result, vPrices) * factor;
-      if (result.ok || result.reason !== "unavailable") break;
+      verifySpent += maybeCharged.has(id) ? worst : costUsd(result, vPrices) * factor;
+      if (result.ok || result.reason !== "unavailable" || maybeCharged.has(id)) break;
     }
     if (result === null) {
       record.verifyGap = "skipped_at_spend_cap";

@@ -32,7 +32,7 @@ const SETTINGS: AgentSettings = {
   batchPriceFactor: 0.5,
   batchPollSeconds: 30,
   batchMaxWaitMinutes: 60,
-  batchTotalWaitMinutes: 150,
+  batchStopAfterMinutes: 120,
 };
 
 const WINDOW = { from: "2026-11-27", to: "2026-12-03" };
@@ -856,6 +856,22 @@ describe("batches (CCA-20)", () => {
     const result = await run(batched(extractModel().caller, (id) => id.endsWith("p1-0")).caller);
     expect(result.extractionGaps).toEqual([{ url: "https://pundit.example/feed", sourceId: "pundit", reason: "unavailable" }]);
     expect(result.extractionRetries.resent).toBe(1);
+  });
+
+  it("counts a possibly charged call at its worst case, and does not send it again", async () => {
+    const inner = extractModel();
+    const caller = collectIntoBatches(async (entries) => {
+      const out = new Map<string, ToolResult>();
+      for (const e of entries) {
+        out.set(e.id, e.id === "extract-p1-0" ? { ok: false, reason: "unavailable", maybeCharged: true } : await inner.caller(e.request));
+      }
+      return out;
+    });
+    const result = await run(caller);
+    expect(result.extractionRetries.resent).toBe(0);
+    expect(result.extractionGaps).toEqual([{ url: "https://pundit.example/feed", sourceId: "pundit", reason: "unavailable" }]);
+    // Far more than the answered calls cost: the unseen call counts at its worst case (about $0.003 at half price).
+    expect(result.extractSpentUsd).toBeGreaterThan(0.0025);
   });
 
   it("books each call's worst case, so calls out at once cannot pass the cap together", async () => {
