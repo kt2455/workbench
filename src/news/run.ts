@@ -13,18 +13,22 @@
  *      its page. A claim the verifier rejects is not retried: the page does
  *      not support it, and asking again would not change that. It goes on the
  *      list for Kyle, with the verifier's reason and the kind of mistake.
+ *   5. draftFrontPage (src/news/draft.ts) picks the stories that matter most
+ *      to Kyle from the supported claims only, and code checks that every
+ *      story cites claims that exist and passed.
  *
  * Nothing here publishes anything. The result is a plain object; the script in
  * scripts/news-brief.ts writes it to a file for Kyle to read.
  *
- * Spend: the loop gets the run's cap minus the extraction and verifier
- * reserves; extraction must stay under the cap minus the verifier's reserve;
- * the verifier may use what is left up to the full cap. Each call is checked
+ * Spend: the loop gets the run's cap minus the extraction, verifier and
+ * drafter reserves; extraction must stay under the cap minus the verifier's
+ * and drafter's reserves; the verifier under the cap minus the drafter's; the
+ * drafter may use what is left up to the full cap. Each call is checked
  * against its worst case first. Anything skipped for that reason is listed,
  * never silently dropped.
  */
 
-import type { AgentTurnCaller, ToolCaller } from "../provider";
+import type { AgentTurnCaller, ModelCaller, ToolCaller } from "../provider";
 import { runAgent, type RunReport } from "./agent";
 import {
   CLAIMS_PROMPT,
@@ -39,6 +43,16 @@ import {
   type Rejected,
   type RejectReason,
 } from "./claims";
+import {
+  DRAFT_PROMPT,
+  draftFrontPage,
+  draftMessage,
+  MAX_OUTPUT_TOKENS as DRAFT_MAX_OUTPUT_TOKENS,
+  type CaughtClaim,
+  type Draft,
+  type DraftClaim,
+  type DraftResult,
+} from "./draft";
 import { ITEM_END, MAX_PAGE_CHARS, type Fetcher } from "./fetch-page";
 import type { AgentSettings, ModelPrices } from "./settings";
 import { SOURCES, type Source, type SourceGroup } from "./sources";
@@ -150,8 +164,8 @@ export type WindowPlace = "in_window" | "outside_window" | "undated";
 
 export interface BriefClaim extends Claim {
   source_id: string;
-  /** "announced" for changelogs and company blogs, "commentary" for the rest (CCA-22). */
-  label: "announced" | "commentary";
+  /** "announced" for changelogs and company blogs, "reported" for trade press, "commentary" for the rest (CCA-22). */
+  label: "announced" | "reported" | "commentary";
   window: WindowPlace;
   /** Where the claim came from in `pages`: the page's position and the part's, both from 0. */
   page: number;
@@ -238,14 +252,24 @@ export interface BriefRun {
    * Conflicting sources, the third trigger, come with the coordinator (CCA-21).
    */
   forKyle: { rejected: number[]; unverified: number[] };
+  /** The front page. Null when it was not written; `draftGap` says why. */
+  draft: Draft | null;
+  draftGap: "skipped_at_spend_cap" | "no_checked_claims" | "no_caller" | Extract<DraftResult, { ok: false }>["reason"] | null;
+  /** Citations the code threw away, items dropped for citing nothing valid, and supported claims not shown to the drafter. */
+  draftChecks: { badCitations: number; itemsDropped: number; claimsLeftOut: number };
   extractSpentUsd: number;
   verifySpentUsd: number;
+  draftSpentUsd: number;
   totalSpentUsd: number;
 }
 
 export interface BriefOptions {
   turnCaller: AgentTurnCaller;
   toolCaller: ToolCaller;
+  /** For the drafter, which replies in JSON rather than through a forced tool call. Without it, no front page. */
+  modelCaller?: ModelCaller;
+  /** What Kyle wants the front page to favour. Kept in the private news-brief repository. */
+  interests?: string;
   settings: AgentSettings;
   window: { from: string; to: string };
   fetcher?: Fetcher;
@@ -253,7 +277,15 @@ export interface BriefOptions {
   retryDelayMs?: number;
 }
 
-const labelFor = (group: SourceGroup): BriefClaim["label"] => (group === "commentary" ? "commentary" : "announced");
+/** Used when no interests file is given, so the front page still has a reader in mind. */
+export const DEFAULT_INTERESTS =
+  "No interests were given. Favour what someone who advises companies on AI would most need to know: major releases, price, policy and security changes.";
+
+/** The most claims the drafter is shown, newest first; the rest are counted. */
+export const MAX_DRAFT_CLAIMS = 600;
+
+const labelFor = (group: SourceGroup): BriefClaim["label"] =>
+  group === "commentary" ? "commentary" : group === "trade_press" ? "reported" : "announced";
 
 export function placeInWindow(date: string | null, window: { from: string; to: string }): WindowPlace {
   if (date === null) return "undated";
@@ -265,8 +297,9 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
   const sources = options.sources ?? SOURCES;
   const byId = new Map(sources.map((s) => [s.id, s]));
 
-  const loopCap = Math.max(0, settings.runSpendCapUsd - settings.extractReserveUsd - settings.verifyReserveUsd);
-  const extractCap = Math.max(0, settings.runSpendCapUsd - settings.verifyReserveUsd);
+  const loopCap = Math.max(0, settings.runSpendCapUsd - settings.extractReserveUsd - settings.verifyReserveUsd - settings.draftReserveUsd);
+  const extractCap = Math.max(0, settings.runSpendCapUsd - settings.verifyReserveUsd - settings.draftReserveUsd);
+  const verifyCap = Math.max(0, settings.runSpendCapUsd - settings.draftReserveUsd);
   const report = await runAgent({
     caller: options.turnCaller,
     settings: { ...settings, runSpendCapUsd: loopCap },
@@ -413,7 +446,7 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
     const record = briefPages[first.page].parts[first.part];
     const toCheck = indexes.map((i) => claims[i]);
     const worst = worstCallUsd(VERIFY_PROMPT.text.length, verifyMessage(record.text, toCheck), VERIFY_MAX_OUTPUT_TOKENS, vPrices);
-    const fits = () => report.spentUsd + extractSpent + verifySpent + worst <= settings.runSpendCapUsd;
+    const fits = () => report.spentUsd + extractSpent + verifySpent + worst <= verifyCap;
 
     let result: VerifyResult | null = null;
     // One retry, for an outage only. A verdict is never asked for twice.
@@ -451,6 +484,59 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
     }
   });
 
+  // The front page: supported claims only, plus what the verifier caught.
+  const sourceName = (id: string) => byId.get(id)?.name ?? id;
+  const supported = claims
+    .map((c, ref) => ({ c, ref }))
+    .filter(({ c }) => c.verification?.verdict === "supported")
+    .sort((a, b) => (b.c.published_date ?? "").localeCompare(a.c.published_date ?? ""));
+  const draftClaims: DraftClaim[] = supported.slice(0, MAX_DRAFT_CLAIMS).map(({ c, ref }) => ({
+    ref,
+    date: c.published_date,
+    label: c.label,
+    sourceName: sourceName(c.source_id),
+    claim: c.claim,
+  }));
+  const caught: CaughtClaim[] = forKyle.rejected.map((ref) => {
+    const c = claims[ref];
+    const v = c.verification as Verification;
+    return {
+      ref,
+      verdict: v.verdict,
+      pattern: v.detected_pattern,
+      sourceName: sourceName(c.source_id),
+      claim: c.claim,
+      excerpt: c.excerpt,
+      reason: v.reason,
+    };
+  });
+  let draft: Draft | null = null;
+  let draftGap: BriefRun["draftGap"] = null;
+  let draftSpent = 0;
+  const draftChecks = { badCitations: 0, itemsDropped: 0, claimsLeftOut: Math.max(0, supported.length - MAX_DRAFT_CLAIMS) };
+  const interests = options.interests?.trim() ? options.interests : DEFAULT_INTERESTS;
+  if (!options.modelCaller) {
+    draftGap = "no_caller";
+  } else if (draftClaims.length === 0) {
+    draftGap = "no_checked_claims";
+  } else {
+    const dPrices = settings.draftPrices;
+    const worst = worstCallUsd(DRAFT_PROMPT.text.length, draftMessage(interests, draftClaims, caught), DRAFT_MAX_OUTPUT_TOKENS, dPrices);
+    if (report.spentUsd + extractSpent + verifySpent + worst > settings.runSpendCapUsd) {
+      draftGap = "skipped_at_spend_cap";
+    } else {
+      const result = await draftFrontPage(interests, draftClaims, caught, { model: settings.draftModel, caller: options.modelCaller });
+      draftSpent += costUsd(result, dPrices);
+      if (result.ok) {
+        draft = result.draft;
+        draftChecks.badCitations = result.badCitations;
+        draftChecks.itemsDropped = result.itemsDropped;
+      } else {
+        draftGap = result.reason;
+      }
+    }
+  }
+
   const read = new Set(report.pages.map((p) => p.sourceId));
   const { pages, spentUsd, ...rest } = report;
   const round = (n: number) => Math.round(n * 1_000_000) / 1_000_000;
@@ -467,9 +553,13 @@ export async function runBrief(options: BriefOptions): Promise<BriefRun> {
     rejectedByPattern,
     verifierProblems,
     forKyle,
+    draft,
+    draftGap,
+    draftChecks,
     extractSpentUsd: round(extractSpent),
     verifySpentUsd: round(verifySpent),
-    totalSpentUsd: round(spentUsd + extractSpent + verifySpent),
+    draftSpentUsd: round(draftSpent),
+    totalSpentUsd: round(spentUsd + extractSpent + verifySpent + draftSpent),
   };
 }
 
@@ -515,6 +605,9 @@ export function summarise(run: BriefRun): string {
     `Verifier: ${v.supported} supported, ${v.overstated} overstated, ${v.wrong_date} wrong date, ${v.not_supported} not supported, ${v.unverified} unverified; unusable verdicts ${run.verifierProblems}`,
     `Rejected by kind of mistake: ${patterns || "none"}`,
     `For Kyle: ${run.forKyle.rejected.length} rejected, ${run.forKyle.unverified.length} unverified`,
-    `Spent: $${run.totalSpentUsd.toFixed(4)} (loop $${run.agent.spentUsd.toFixed(4)}, extraction $${run.extractSpentUsd.toFixed(4)}, verifier $${run.verifySpentUsd.toFixed(4)})`,
+    run.draft
+      ? `Front page: ${run.draft.topStories.length} top stories, ${run.draft.marketingVsReality.length} marketing vs. reality, ${run.draft.worthASkim.length} to skim, ${run.draft.disagreements.length} disagreements; citations dropped ${run.draftChecks.badCitations}, items dropped ${run.draftChecks.itemsDropped}`
+      : `Front page: not written (${run.draftGap})`,
+    `Spent: $${run.totalSpentUsd.toFixed(4)} (loop $${run.agent.spentUsd.toFixed(4)}, extraction $${run.extractSpentUsd.toFixed(4)}, verifier $${run.verifySpentUsd.toFixed(4)}, front page $${run.draftSpentUsd.toFixed(4)})`,
   ].join("\n");
 }

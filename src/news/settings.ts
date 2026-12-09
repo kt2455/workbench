@@ -22,6 +22,12 @@
  *
  * Kyle raised the run cap from $1.50 to $2.00 on 2026-12-09, with $0.50 of it
  * kept for the verifier. The loop's share is unchanged at $1.20.
+ *
+ * The drafter (src/news/draft.ts) writes the brief's front page from the
+ * checked claims. It runs on Sonnet 5.5, like the loop: choosing what matters
+ * is judgment. It was added later on 2026-12-09, inside the same $2.00 cap: the
+ * verifier's $0.50 reserve is split, $0.20 for the verifier (run 8 spent $0.06
+ * on it) and $0.30 for the drafter (one call; worst case about $0.22).
  */
 
 export interface ModelPrices {
@@ -46,6 +52,10 @@ export interface AgentSettings {
   extractReserveUsd: number;
   /** Kept back from the loop and extraction for the verifier. */
   verifyReserveUsd: number;
+  draftModel: string;
+  draftPrices: ModelPrices;
+  /** Kept back from everything before it for the drafter. */
+  draftReserveUsd: number;
   /** A safety net, not the stopping rule: the loop stops on stop_reason "end_turn". */
   maxModelCalls: number;
   /** Ceiling on each loop reply. */
@@ -61,7 +71,10 @@ export const NEWS_AGENT_SETTINGS: AgentSettings = {
   verifyPrices: { input: 0.1, output: 0.5, cacheWrite: 0.125, cacheRead: 0.01 },
   runSpendCapUsd: 2.0,
   extractReserveUsd: 0.3,
-  verifyReserveUsd: 0.5,
+  verifyReserveUsd: 0.2,
+  draftModel: "claude-sonnet-5-5",
+  draftPrices: { input: 2.0, output: 10.0, cacheWrite: 2.5, cacheRead: 0.1 },
+  draftReserveUsd: 0.3,
   maxModelCalls: 60,
   maxOutputTokens: 8000,
 };

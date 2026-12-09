@@ -40,6 +40,9 @@ const SETTINGS: AgentSettings = {
   runSpendCapUsd: 1.5,
   extractReserveUsd: 0.3,
   verifyReserveUsd: 0,
+  draftModel: "draft-model",
+  draftPrices: { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.1 },
+  draftReserveUsd: 0,
   maxModelCalls: 20,
   maxOutputTokens: 4000,
 };
@@ -128,9 +131,10 @@ describe("the allowlist hook (checkFetch)", () => {
     expect(checkFetch("https://www.anthropic.com/newsroom")).toMatchObject({ allowed: false });
   });
 
-  it("has the 13 sources from CCA-35 in three groups, and flags the Import AI tie", () => {
-    expect(SOURCES).toHaveLength(13);
-    expect(new Set(SOURCES.map((s) => s.id)).size).toBe(13);
+  it("has the 13 sources from CCA-35 plus 2 trade-press sources (2026-12-09), and flags the Import AI tie", () => {
+    expect(SOURCES).toHaveLength(15);
+    expect(new Set(SOURCES.map((s) => s.id)).size).toBe(15);
+    expect(SOURCES.filter((s) => s.group === "trade_press").map((s) => s.id)).toEqual(["consulting-deals", "consulting-ai"]);
     expect(SOURCES.filter((s) => s.group === "changelog")).toHaveLength(5);
     expect(SOURCES.filter((s) => s.group === "company")).toHaveLength(4);
     expect(SOURCES.filter((s) => s.group === "commentary")).toHaveLength(4);
