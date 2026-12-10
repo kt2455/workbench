@@ -49,7 +49,7 @@ export interface Source {
   start: string;
   /** More index pages to start from, for a source whose posts are listed in more than one place. */
   alsoStart?: string[];
-  /** Address prefixes the agent may fetch for this source, `start` included. */
+  /** Address prefixes the agent may fetch for this source, `start` and `alsoStart` included. */
   allow: string[];
   /** Something the reader of the brief should know about this source. */
   note?: string;
@@ -128,7 +128,7 @@ export const SOURCES: readonly Source[] = [
     id: "anthropic-engineering-research",
     name: "Anthropic Engineering and Research",
     group: "company",
-    // Both index pages link to posts under /research/.
+    // Both index pages link to posts under /research/; the /engineering entry lets the reader open its index page.
     start: "https://www.anthropic.com/engineering",
     alsoStart: ["https://www.anthropic.com/research"],
     allow: ["https://www.anthropic.com/engineering", "https://www.anthropic.com/research"],
