@@ -138,13 +138,15 @@ describe("the allowlist hook (checkFetch)", () => {
     expect(checkFetch("https://www.anthropic.com/newsroom")).toMatchObject({ allowed: false });
   });
 
-  it("has the 13 sources from CCA-35 plus 2 trade-press sources (2026-12-09), and flags the Import AI tie", () => {
-    expect(SOURCES).toHaveLength(15);
-    expect(new Set(SOURCES.map((s) => s.id)).size).toBe(15);
+  it("has the 13 sources from CCA-35, 2 trade-press sources (2026-12-09) and 5 frontier-lab sources (2026-12-10), and flags the Import AI tie", () => {
+    expect(SOURCES).toHaveLength(20);
+    expect(new Set(SOURCES.map((s) => s.id)).size).toBe(20);
     expect(SOURCES.filter((s) => s.group === "trade_press").map((s) => s.id)).toEqual(["consulting-deals", "consulting-ai"]);
     expect(SOURCES.filter((s) => s.group === "changelog")).toHaveLength(5);
-    expect(SOURCES.filter((s) => s.group === "company")).toHaveLength(4);
+    expect(SOURCES.filter((s) => s.group === "company")).toHaveLength(9);
     expect(SOURCES.filter((s) => s.group === "commentary")).toHaveLength(4);
+    // Every start address is inside its own source's allowlist, so the reader can open it.
+    for (const s of SOURCES) for (const start of [s.start, ...(s.alsoStart ?? [])]) expect(checkFetch(start)).toMatchObject({ allowed: true, source: { id: s.id } });
     expect(SOURCES.find((s) => s.id === "import-ai")?.note).toMatch(/Anthropic/);
     for (const s of SOURCES) for (const prefix of s.allow) expect(prefix.startsWith("https://")).toBe(true);
   });
@@ -723,7 +725,8 @@ describe("the task and the prompt", () => {
   it("puts the window and every source's start in the task", () => {
     const task = taskMessage(WINDOW, SOURCES);
     expect(task).toContain("2026-11-27 to 2026-12-03");
-    for (const source of SOURCES) expect(task).toContain(source.start);
+    for (const source of SOURCES) for (const start of [source.start, ...(source.alsoStart ?? [])]) expect(task).toContain(start);
+    expect(task).toContain("Start at https://www.anthropic.com/engineering and https://www.anthropic.com/research");
   });
 
   it("names no model", () => {

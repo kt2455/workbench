@@ -24,6 +24,14 @@
  * consulting and services industry, and deals in it, as things he wants in the
  * brief. None of the first 13 covers them. Both pages list dated articles; the
  * addresses were checked by fetching them that day.
+ *
+ * Five frontier-lab sources were added on 2026-12-10, when Kyle asked for new
+ * posts from Anthropic, OpenAI and other frontier labs. OpenAI News already
+ * covered OpenAI's posts. Anthropic News did not cover Anthropic's engineering
+ * and research posts, which live under /research/ and are listed on two index
+ * pages, so that source starts at both. The others: Google DeepMind, Meta AI,
+ * xAI (now SpaceX Super Intelligence; x.ai/news redirects to spacexsi.com) and
+ * Mistral. The addresses were checked by fetching them that day.
  */
 
 /**
@@ -39,6 +47,8 @@ export interface Source {
   group: SourceGroup;
   /** Where the agent starts reading this source. */
   start: string;
+  /** More index pages to start from, for a source whose posts are listed in more than one place. */
+  alsoStart?: string[];
   /** Address prefixes the agent may fetch for this source, `start` included. */
   allow: string[];
   /** Something the reader of the brief should know about this source. */
@@ -113,6 +123,43 @@ export const SOURCES: readonly Source[] = [
     group: "company",
     start: "https://blog.cloudflare.com/tag/ai/rss/",
     allow: ["https://blog.cloudflare.com/"],
+  },
+  {
+    id: "anthropic-engineering-research",
+    name: "Anthropic Engineering and Research",
+    group: "company",
+    // Both index pages link to posts under /research/.
+    start: "https://www.anthropic.com/engineering",
+    alsoStart: ["https://www.anthropic.com/research"],
+    allow: ["https://www.anthropic.com/engineering", "https://www.anthropic.com/research"],
+  },
+  {
+    id: "google-deepmind",
+    name: "Google DeepMind blog",
+    group: "company",
+    start: "https://deepmind.google/blog/feed",
+    allow: ["https://deepmind.google/blog/"],
+  },
+  {
+    id: "meta-ai",
+    name: "Meta AI blog",
+    group: "company",
+    start: "https://ai.meta.com/blog/",
+    allow: ["https://ai.meta.com/blog/"],
+  },
+  {
+    id: "xai-news",
+    name: "xAI news (SpaceX Super Intelligence)",
+    group: "company",
+    start: "https://spacexsi.com/news",
+    allow: ["https://spacexsi.com/news"],
+  },
+  {
+    id: "mistral-news",
+    name: "Mistral AI news",
+    group: "company",
+    start: "https://mistral.ai/news/rss",
+    allow: ["https://mistral.ai/news/"],
   },
   // C. Industry news (trade press)
   {
