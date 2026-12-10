@@ -236,8 +236,10 @@ describe("reader budgets with a minimum (2026-12-10)", () => {
   });
 
   it("floors a reader that falls below the minimum only after another was topped up", () => {
-    const budgets = readerBudgets(1.0, [10, 2, 2], 0.3);
-    expect(budgets.slice(1)).toEqual([0.3, 0.3]);
+    // The middle reader starts at $0.21; topping up the smallest takes it to $0.18, so it is floored too.
+    expect(readerBudgets(1.0, [10, 3, 1], 0)[1]).toBe(0.21);
+    const budgets = readerBudgets(1.0, [10, 3, 1], 0.2);
+    expect(budgets.slice(1)).toEqual([0.2, 0.2]);
     expect(budgets.reduce((sum, b) => sum + b, 0)).toBeLessThanOrEqual(1.0);
   });
 

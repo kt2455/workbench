@@ -36,7 +36,8 @@
  *
  * The coordinator (CCA-21, src/news/coordinator.ts): with `splitByGroup`, the
  * loop's share is split among four readers, one per kind of source, by number
- * of sources, and so are the page limit and `maxModelCalls`. What they leave
+ * of sources with a minimum per reader (`minReaderShareUsd`), and the page
+ * limit and `maxModelCalls` by number of sources alone. What they leave
  * unspent pays for one follow-up reader if a source went unopened. Each
  * reader keeps the loop's own check before every call, so the overshoot Kyle
  * accepted on 2026-12-08 (up to one call after a cache miss) can now happen
