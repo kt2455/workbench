@@ -47,6 +47,7 @@ const SETTINGS: AgentSettings = {
   maxOutputTokens: 4000,
   // One call at a time, at the normal price. The batch tests below switch this on.
   splitByGroup: false,
+  minReaderShareUsd: 0,
   useBatches: false,
   batchPriceFactor: 0.5,
   batchPollSeconds: 30,

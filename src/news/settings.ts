@@ -94,6 +94,11 @@ export interface AgentSettings {
   maxOutputTokens: number;
   /** Split the research among readers, one per kind of source, run at the same time (src/news/coordinator.ts). */
   splitByGroup: boolean;
+  /**
+   * The least budget any reader gets when the loop is split by group (Kyle's choice, 2026-12-10): enough
+   * for the second call that opens the articles an index page lists. Taken from the other readers' shares.
+   */
+  minReaderShareUsd: number;
   /** Send extraction and verification through the batch service. */
   useBatches: boolean;
   /** What a batched call costs as a share of the normal price. */
@@ -119,6 +124,7 @@ export const NEWS_AGENT_SETTINGS: AgentSettings = {
   maxModelCalls: 60,
   maxOutputTokens: 8000,
   splitByGroup: true,
+  minReaderShareUsd: 0.2,
   useBatches: true,
   batchPriceFactor: 0.5,
   batchPollSeconds: 30,
