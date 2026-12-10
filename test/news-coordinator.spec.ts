@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { runReaders, type ReaderResult } from "../src/news/coordinator";
+import { readerBudgets, runReaders, type ReaderResult } from "../src/news/coordinator";
 import type { Fetcher } from "../src/news/fetch-page";
 import { runBrief, summarise } from "../src/news/run";
 import type { AgentSettings } from "../src/news/settings";
@@ -30,6 +30,7 @@ const SETTINGS: AgentSettings = {
   maxModelCalls: 8,
   maxOutputTokens: 1000,
   splitByGroup: true,
+  minReaderShareUsd: 0,
   useBatches: false,
   batchPriceFactor: 0.5,
   batchPollSeconds: 30,
@@ -217,6 +218,39 @@ describe("the coordinator (CCA-21)", () => {
     const saved: string[] = [];
     await coordinate(readerModel(), { onReader: (reader) => saved.push(reader.name) });
     expect([...saved].sort()).toEqual(["changelog", "commentary", "company"]);
+  });
+});
+
+describe("reader budgets with a minimum (2026-12-10)", () => {
+  it("tops up a small reader from the others, by their number of sources, never past the whole", () => {
+    // The live split: $1.45 over 5 changelogs, 9 company blogs, 2 trade press and 4 commentary.
+    const plain = readerBudgets(1.45, [5, 9, 2, 4], 0);
+    expect(plain).toEqual([0.36, 0.65, 0.14, 0.29]);
+    const floored = readerBudgets(1.45, [5, 9, 2, 4], 0.2);
+    expect(floored[2]).toBe(0.2);
+    expect(floored.every((b) => b >= 0.2)).toBe(true);
+    expect(floored.reduce((sum, b) => sum + b, 0)).toBeLessThanOrEqual(1.45);
+    // The others keep their order by size.
+    expect(floored[1]).toBeGreaterThan(floored[0]);
+    expect(floored[0]).toBeGreaterThan(floored[3]);
+  });
+
+  it("floors a reader that falls below the minimum only after another was topped up", () => {
+    // The middle reader starts at $0.21; topping up the smallest takes it to $0.18, so it is floored too.
+    expect(readerBudgets(1.0, [10, 3, 1], 0)[1]).toBe(0.21);
+    const budgets = readerBudgets(1.0, [10, 3, 1], 0.2);
+    expect(budgets.slice(1)).toEqual([0.2, 0.2]);
+    expect(budgets.reduce((sum, b) => sum + b, 0)).toBeLessThanOrEqual(1.0);
+  });
+
+  it("shares by sources alone when the whole cannot give everyone the minimum", () => {
+    expect(readerBudgets(0.5, [2, 1, 1], 0.2)).toEqual(readerBudgets(0.5, [2, 1, 1], 0));
+  });
+
+  it("gives the readers the floored budgets in a run", async () => {
+    const { readers } = await coordinate(readerModel(), { settings: { ...SETTINGS, minReaderShareUsd: 0.3 } });
+    // $1.00 over 2, 1 and 1 sources would be 0.5, 0.25, 0.25.
+    expect(readers.map((r) => r.budgetUsd)).toEqual([0.4, 0.3, 0.3]);
   });
 });
 

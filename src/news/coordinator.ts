@@ -75,6 +75,28 @@ function share(total: number, weight: number, sum: number): number {
   return Math.floor((total * weight * 100) / sum) / 100;
 }
 
+/**
+ * Each reader's budget: shared by number of sources, but no reader gets less than `minUsd` (Kyle's choice,
+ * 2026-12-10). A reader with few sources still needs a second call to open the articles its index pages
+ * list, and the worst case booked before that call does not shrink with the number of sources. The top-up
+ * comes out of the other readers' shares, by their number of sources, so the shares never add up to more
+ * than the whole. If the whole cannot give every reader the minimum, it is shared by sources alone.
+ */
+export function readerBudgets(total: number, counts: readonly number[], minUsd: number): number[] {
+  const n = counts.reduce((sum, c) => sum + c, 0);
+  const plain = counts.map((c) => share(total, c, n));
+  if (minUsd <= 0 || minUsd * counts.length > total) return plain;
+  const floored = new Set<number>();
+  for (;;) {
+    const rest = total - minUsd * floored.size;
+    const others = counts.reduce((sum, c, i) => (floored.has(i) ? sum : sum + c), 0);
+    const budgets = counts.map((c, i) => (floored.has(i) ? minUsd : share(rest, c, others)));
+    const low = budgets.findIndex((b, i) => !floored.has(i) && b < minUsd);
+    if (low === -1) return budgets;
+    floored.add(low);
+  }
+}
+
 export async function runReaders(options: CoordinatorOptions): Promise<{ report: RunReport; readers: ReaderResult[] }> {
   const { settings, sources } = options;
   const budget = settings.runSpendCapUsd;
@@ -109,14 +131,16 @@ export async function runReaders(options: CoordinatorOptions): Promise<{ report:
   };
 
   // Every reader starts now and they run at the same time. Budget, pages and calls are shared by number of
-  // sources, rounded down, so the shares never add up to more than the whole.
+  // sources, rounded down, so the shares never add up to more than the whole; the budget has a minimum per
+  // reader (readerBudgets).
   const n = sources.length;
+  const budgets = readerBudgets(budget, groups.map((g) => g.sources.length), settings.minReaderShareUsd);
   const first = await Promise.all(
-    groups.map((g) =>
+    groups.map((g, i) =>
       runOne(
         g.group,
         g.sources,
-        share(budget, g.sources.length, n),
+        budgets[i],
         Math.max(1, Math.floor((MAX_FETCHES * g.sources.length) / n)),
         Math.max(1, Math.floor((settings.maxModelCalls * g.sources.length) / n)),
       ),

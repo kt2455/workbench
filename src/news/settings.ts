@@ -36,7 +36,8 @@
  *
  * The coordinator (CCA-21, src/news/coordinator.ts): with `splitByGroup`, the
  * loop's share is split among four readers, one per kind of source, by number
- * of sources, and so are the page limit and `maxModelCalls`. What they leave
+ * of sources with a minimum per reader (`minReaderShareUsd`), and the page
+ * limit and `maxModelCalls` by number of sources alone. What they leave
  * unspent pays for one follow-up reader if a source went unopened. Each
  * reader keeps the loop's own check before every call, so the overshoot Kyle
  * accepted on 2026-12-08 (up to one call after a cache miss) can now happen
@@ -94,6 +95,11 @@ export interface AgentSettings {
   maxOutputTokens: number;
   /** Split the research among readers, one per kind of source, run at the same time (src/news/coordinator.ts). */
   splitByGroup: boolean;
+  /**
+   * The least budget any reader gets when the loop is split by group (Kyle's choice, 2026-12-10): enough
+   * for the second call that opens the articles an index page lists. Taken from the other readers' shares.
+   */
+  minReaderShareUsd: number;
   /** Send extraction and verification through the batch service. */
   useBatches: boolean;
   /** What a batched call costs as a share of the normal price. */
@@ -119,6 +125,7 @@ export const NEWS_AGENT_SETTINGS: AgentSettings = {
   maxModelCalls: 60,
   maxOutputTokens: 8000,
   splitByGroup: true,
+  minReaderShareUsd: 0.2,
   useBatches: true,
   batchPriceFactor: 0.5,
   batchPollSeconds: 30,

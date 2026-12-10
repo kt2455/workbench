@@ -129,7 +129,7 @@ const roughTokens = (chars: number) => Math.ceil(chars / 3);
 
 /** Builds the task. The window and the sources come from code, not from any page. */
 export function taskMessage(window: { from: string; to: string }, sources: readonly Source[]): string {
-  const list = sources.map((s) => `- ${s.id} (${s.group}): ${s.name}. Start at ${s.start}`).join("\n");
+  const list = sources.map((s) => `- ${s.id} (${s.group}): ${s.name}. Start at ${[s.start, ...(s.alsoStart ?? [])].join(" and ")}`).join("\n");
   return `The window is ${window.from} to ${window.to}, both days included.\n\nSources:\n${list}`;
 }
 
