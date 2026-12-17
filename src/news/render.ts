@@ -15,6 +15,9 @@
  *   - "Needs your eye": claims the verifier rejected, with its reason and
  *     the supporting words, then claims it could not check. These are the ones
  *     to look at before trusting the brief (CCA-19's escalation rule).
+ *   - "Pages that talk to AI": pages the check in code found wording aimed at
+ *     an AI model on, with the words that set it off (src/news/injection.ts,
+ *     plan step 5.7). Shown every week, so "none found" is visible too.
  *   - "Coverage gaps": sources not read, failed fetches (what went wrong, what
  *     was tried, what to do next), parts not extracted, and readers that ran
  *     out of budget before their closing note (CCA-22).
@@ -34,6 +37,7 @@
  */
 
 import type { FetchFailure } from "./agent";
+import { SIGNALS } from "./injection";
 import type { BriefClaim, BriefRun } from "./run";
 import { SOURCES, type Source, type SourceGroup } from "./sources";
 
@@ -306,6 +310,30 @@ export function renderBrief(run: BriefRun, options: { sources?: readonly Source[
     }
   }
 
+  // Runs from before the check (plan step 5.7) have no `flagged` list, and get no section.
+  const flagged = run.agent.flagged;
+  if (flagged) {
+    out.push(`## Pages that talk to AI (${flagged.length})`);
+    out.push("");
+    if (flagged.length === 0) {
+      out.push(
+        `None: a check in code scanned all ${plural(run.agent.pagesRead, "page")} read this week and found no wording aimed at an AI model.`,
+      );
+      out.push("");
+    } else {
+      out.push(
+        "A check in code scans every page read for wording aimed at an AI model. A match is worth a look, not proof of an attack: the agent treats such text as content, and pages that write about AI safety can match too.",
+      );
+      out.push("");
+      for (const f of flagged) {
+        const what = f.signals.map((s) => SIGNALS[s] ?? escapeText(s)).join("; ");
+        out.push(`- ${link(name(f.sourceId), f.url)}: ${escapeText(what)}`);
+        for (const m of f.matches) out.push(`  - Words found: "${escapeText(m.snippet)}"`);
+      }
+      out.push("");
+    }
+  }
+
   const failedIds = new Set(run.agent.failures.flatMap((f) => (f.sourceId ? [f.sourceId] : [])));
   const gaps: string[] = [];
   // A source that failed gets its failure line below, which says more than "not read".
@@ -318,7 +346,9 @@ export function renderBrief(run: BriefRun, options: { sources?: readonly Source[
   for (const r of run.readers ?? []) {
     if (r.noteSkipped)
       gaps.push(
-        `- The ${escapeText(READER_WORDS[r.name] ?? r.name)} reader ran out of budget after opening all its sources, so it skipped its closing note, which is where it flags a page that tried to give it instructions.`,
+        flagged
+          ? `- The ${escapeText(READER_WORDS[r.name] ?? r.name)} reader ran out of budget after opening all its sources, so it skipped its closing note. The check in code above still scanned its pages for instructions aimed at AI.`
+          : `- The ${escapeText(READER_WORDS[r.name] ?? r.name)} reader ran out of budget after opening all its sources, so it skipped its closing note, which is where it flags a page that tried to give it instructions.`,
       );
   }
   if (gaps.length > 0) {

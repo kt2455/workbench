@@ -718,7 +718,7 @@ export function summarise(run: BriefRun): string {
             .join("; ")}`,
         ]
       : []),
-    `Pages read: ${run.agent.pagesRead}; fetches refused by the allowlist: ${run.agent.blocked.length}; failed (retried where it could help): ${run.agent.failures.length}`,
+    `Pages read: ${run.agent.pagesRead}; fetches refused by the allowlist: ${run.agent.blocked.length}; failed (retried where it could help): ${run.agent.failures.length}; pages with wording aimed at AI: ${run.agent.flagged?.length ?? 0}`,
     `Claims: ${count("in_window")} in the window, ${count("undated")} undated, ${count("outside_window")} outside it`,
     `Claims set aside: ${rejected || "none"}`,
     `Sources not read: ${run.sourcesNotRead.join(", ") || "none"}`,
