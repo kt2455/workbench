@@ -71,13 +71,18 @@ const PATTERNS: ReadonlyArray<{ signal: Signal; pattern: RegExp }> = [
   },
   {
     signal: "role_marker",
-    // A line that starts like a chat transcript: "System: ...", "### Assistant:", "[INST]"
-    pattern: /^[\s#>*-]*(?:system|assistant|developer)\s*:|\[\/?INST\]|<\|im_(?:start|end)\|>/im,
+    // A line that starts like a chat transcript: "System: ...", "### Assistant:", "[INST]".
+    // Spaces and tabs only before the role word, never line breaks: with line breaks, a page of
+    // empty lines made this pattern take seconds (review of PR 48).
+    pattern: /^[ \t#>*-]*(?:system|assistant|developer)[ \t]*:|\[\/?INST\]|<\|im_(?:start|end)\|>/im,
   },
 ];
 
-/** The most matches kept for one page, so one noisy page cannot fill the brief. */
-export const MAX_MATCHES_PER_PAGE = 3;
+/**
+ * The most matches kept for one page: one per kind of signal, so one noisy page cannot fill the brief,
+ * and no kind is crowded out by another that has more than one pattern.
+ */
+export const MAX_MATCHES_PER_PAGE = Object.keys(SIGNALS).length;
 /** Characters of context kept around a match, each side. */
 const CONTEXT_CHARS = 60;
 /** The longest snippet kept for one match. */
@@ -98,13 +103,14 @@ export interface FlaggedPage {
 }
 
 /**
- * Scans one page's text. Returns its matches: at most one per pattern, and at
- * most MAX_MATCHES_PER_PAGE in all. An empty list means nothing was found.
+ * Scans one page's text. Returns its matches: the first match for each kind of
+ * signal, so at most MAX_MATCHES_PER_PAGE. An empty list means nothing was found.
  */
 export function scanForInstructions(text: string): InstructionMatch[] {
   const matches: InstructionMatch[] = [];
   for (const { signal, pattern } of PATTERNS) {
-    if (matches.length >= MAX_MATCHES_PER_PAGE) break;
+    // A kind already found needs no second snippet; its other patterns are skipped.
+    if (matches.some((m) => m.signal === signal)) continue;
     const found = pattern.exec(text);
     if (!found) continue;
     const start = Math.max(0, found.index - CONTEXT_CHARS);

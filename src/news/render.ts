@@ -326,7 +326,7 @@ export function renderBrief(run: BriefRun, options: { sources?: readonly Source[
       );
       out.push("");
       for (const f of flagged) {
-        const what = f.signals.map((s) => SIGNALS[s] ?? escapeText(s)).join("; ");
+        const what = f.signals.map((s) => SIGNALS[s] ?? s).join("; ");
         out.push(`- ${link(name(f.sourceId), f.url)}: ${escapeText(what)}`);
         for (const m of f.matches) out.push(`  - Words found: "${escapeText(m.snippet)}"`);
       }
