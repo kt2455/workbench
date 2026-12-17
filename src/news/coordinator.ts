@@ -178,7 +178,7 @@ export async function runReaders(options: CoordinatorOptions): Promise<{ report:
       ? [`[${r.reader.name}] ${r.report.finalNote}`]
       : r.reader.noteSkipped
         ? [
-            `[${r.reader.name}] No closing note: this reader's budget ran out after it had opened all its sources, so it did not report on them or flag any page that tried to give it instructions.`,
+            `[${r.reader.name}] No closing note: this reader's budget ran out after it had opened all its sources, so it did not report on them. The check in code still scanned every page it read for instructions aimed at AI.`,
           ]
         : [],
   );
@@ -191,6 +191,7 @@ export async function runReaders(options: CoordinatorOptions): Promise<{ report:
     failures: reports.flatMap((r) => r.failures),
     blocked: reports.flatMap((r) => r.blocked),
     datesNormalised: reports.reduce((sum, r) => sum + r.datesNormalised, 0),
+    flagged: reports.flatMap((r) => r.flagged),
   };
   return { report, readers: results.map((r) => r.reader) };
 }

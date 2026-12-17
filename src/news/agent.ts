@@ -24,6 +24,11 @@
  * - postToolUse: rewrites dates as YYYY-MM-DD (src/news/dates.ts) before the
  *   model sees the page.
  *
+ * After the date hook, every page is also scanned in code for wording aimed
+ * at an AI model (src/news/injection.ts, plan step 5.7). A match changes
+ * nothing the model sees; it is recorded in `flagged` for the brief, so the
+ * warning no longer depends on the model's closing note.
+ *
  * Failures follow the rule from CCA-22: retry a transient failure once,
  * locally; if that fixes it, say nothing; if not, tell the model with a fixed
  * description and record it for the brief's coverage-gaps line.
@@ -33,6 +38,7 @@ import promptV1 from "../../prompts/news-agent/v1.md";
 import type { AgentBlock, AgentMessage, AgentTool, AgentTurnCaller, TurnUsage } from "../provider";
 import { normaliseDates } from "./dates";
 import { fetchPage, type FetchOutcome, type Fetcher } from "./fetch-page";
+import { flagPage, type FlaggedPage } from "./injection";
 import type { AgentSettings, ModelPrices } from "./settings";
 import { checkFetch, SOURCES, type Source } from "./sources";
 
@@ -98,6 +104,8 @@ export interface RunReport {
   /** Fetches the allowlist hook refused. */
   blocked: Array<{ url: string; reason: string }>;
   datesNormalised: number;
+  /** Pages the check in code found wording aimed at an AI model on (src/news/injection.ts). Every page read is checked. */
+  flagged: FlaggedPage[];
 }
 
 export interface RunOptions {
@@ -185,6 +193,7 @@ export async function runAgent(options: RunOptions): Promise<RunReport> {
     failures: [],
     blocked: [],
     datesNormalised: 0,
+    flagged: [],
   };
   const messages: AgentMessage[] = [{ role: "user", content: [{ type: "text", text: taskMessage(window, sources) }] }];
   const byUrl = new Map<string, FetchedPage>();
@@ -244,6 +253,9 @@ export async function runAgent(options: RunOptions): Promise<RunReport> {
     byUrl.set(decision.url, page);
     byUrl.set(outcome.url, page);
     report.pages.push(page);
+    // Scanned exactly as the model will see it. Recorded only; the model's view does not change.
+    const flag = flagPage(page);
+    if (flag) report.flagged.push(flag);
     const dropped =
       outcome.itemsOutsideWindow > 0
         ? `\n[${outcome.itemsOutsideWindow} feed ${outcome.itemsOutsideWindow === 1 ? "item" : "items"} dated outside the window ${outcome.itemsOutsideWindow === 1 ? "was" : "were"} left out before you saw this.]`
